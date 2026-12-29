@@ -18,7 +18,7 @@ from sqlalchemy import func, select, update
 from app.db.models import Job, StoredFile, utcnow
 from tests.integration.test_pipeline import pipeline  # noqa: F401  (a fixture)
 from tests.integration.test_processes import start, stop  # noqa: F401  (a fixture)
-from tests.support import make_inflating_pdf
+from tests.support import add_photo, make_inflating_pdf, make_large_photo, make_photo_pdf
 
 pytestmark = [
     pytest.mark.integration,
@@ -60,6 +60,48 @@ def test_file_that_needs_too_much_memory_fails_safely(pipeline, start):  # noqa:
         session.execute(update(StoredFile).values(expires_at=utcnow() - timedelta(minutes=1)))
     assert pipeline.cleaner.run().files_deleted == files
     assert list(pipeline.settings.local_storage_dir.iterdir()) == []
+
+
+LARGE = (8000, 6000)
+
+
+def test_large_photo_fits_in_the_default_limit(pipeline, start):  # noqa: F811
+    assert pipeline.settings.job_memory_limit_mb == 1024
+    worker = start("app.worker")
+    content = make_photo_pdf(make_large_photo(LARGE), size=LARGE)
+    # The level that keeps the most pixels, and so needs the most memory.
+    job_id, headers = pipeline.submit(content, "compress-pdf", level="quality")
+    job = pipeline.wait(job_id, headers, seconds=60)
+    assert (job["status"], job["error"]) == ("completed", None)
+    assert job["output_size_bytes"] < job["input_size_bytes"]
+    with pikepdf.open(io.BytesIO(pipeline.download(job_id, headers).content)) as result:
+        assert result.pages[0].Resources.XObject.Photo.Width == LARGE[0] * 0.9
+    stop(worker)
+
+
+def test_photo_that_needs_too_much_memory_is_left_alone(pipeline, start):  # noqa: F811
+    pipeline.settings.job_memory_limit_mb = MEMORY_MB
+    worker = start("app.worker")
+    large = make_large_photo(LARGE)
+    both = add_photo(make_photo_pdf(), large, LARGE)
+    job_id, headers = pipeline.submit(both, "compress-pdf", level="quality")
+    job = pipeline.wait(job_id, headers, seconds=60)
+    assert (job["status"], job["error"]) == ("completed", None)
+    with pikepdf.open(io.BytesIO(pipeline.download(job_id, headers).content)) as result:
+        images = result.pages[0].Resources.XObject
+        assert images.Second.read_raw_bytes() == large
+        assert images.Photo.Width < 1600
+
+    # With no other photo there is nothing to gain, and no result that pretends otherwise.
+    alone = pipeline.submit(make_photo_pdf(large, size=LARGE), "compress-pdf", level="quality")
+    job = pipeline.wait(*alone, seconds=60)
+    assert (job["status"], job["error"]["code"]) == ("failed", "not_smaller")
+    assert pipeline.download(*alone).status_code == 409
+
+    assert worker.poll() is None
+    assert pipeline.wait(*pipeline.submit(), seconds=60)["status"] == "completed"
+    stop(worker)
+    assert list(pipeline.settings.work_dir.iterdir()) == []
 
 
 LIMITED = """

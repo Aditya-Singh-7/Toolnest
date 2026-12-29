@@ -88,6 +88,41 @@ def test_two_tools_can_use_one_upload(pipeline):
 
 
 @pytest.mark.parametrize(
+    ("tool", "suffix", "remaining"),
+    [
+        ("extract-pdf-pages", "extracted", [(100, 0), (102, 180)]),
+        ("delete-pdf-pages", "trimmed", [(101, 90), (103, 270)]),
+    ],
+)
+def test_page_tools_end_to_end(pipeline, tool, suffix, remaining):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(make_pdf((0, 90, 180, 270)), tool, pages="3, 1")
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["error"]) == ("completed", None)
+    response = pipeline.download(job_id, headers)
+    disposition = response.headers["Content-Disposition"]
+    assert disposition.startswith(f'attachment; filename="doc-{suffix}')
+    assert read_pages(response.content) == remaining
+    assert job["output_size_bytes"] == len(response.content)
+
+
+@pytest.mark.parametrize(
+    ("tool", "pages", "code"),
+    [
+        ("extract-pdf-pages", "3", "invalid_pages"),
+        ("delete-pdf-pages", "2-3", "invalid_pages"),
+        ("delete-pdf-pages", "1-2", "no_pages_left"),
+    ],
+)
+def test_page_selections_without_a_result(pipeline, tool, pages, code):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(make_pdf((0, 0)), tool, pages=pages)
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["error"]["code"]) == ("failed", code)
+    assert pipeline.download(job_id, headers).status_code == 409
+
+
+@pytest.mark.parametrize(
     ("content", "parameters", "code"),
     [
         (b"%PDF-1.7\nnot really a pdf\nstartxref\n0\n%%EOF", {}, "invalid_file"),

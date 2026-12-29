@@ -1,7 +1,7 @@
 # The PDF processing platform
 
-One engine runs every backend PDF tool. Rotate PDF and Compress PDF use it today. Both are private pilots, off
-by default: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
+One engine runs every backend PDF tool: Rotate PDF, Compress PDF, Extract PDF Pages and Delete PDF Pages. All are
+private pilots, off by default: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 
 ## What is shared and what is not
 
@@ -13,15 +13,16 @@ by default: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 | Isolated process with time, memory, CPU and output limits | `app/worker/sandbox.py`, `app/tools/isolation.py` |
 | Storage: local disk or Cloudflare R2 | `app/storage/` |
 | Failure codes and their messages | `app/services/failures.py` |
-| Opening, page selection and saving of PDFs, with the same refusals | `app/tools/pdf.py` |
+| Opening, page selection and saving of PDFs, and copying pages to a new one, with the same refusals | `app/tools/pdf.py` |
 | Requests, polling, retries, messages and buttons on the website | `lib/pdf-pilot.ts` |
 
-| Written for each tool | Rotate PDF | Compress PDF |
-| --- | --- | --- |
-| Settings and processing | `app/tools/rotate_pdf.py` | `app/tools/compress_pdf.py` |
-| Registration | one entry in `app/tools/registry.py` | the same |
-| Words on the page | one entry in `TOOL_WORDS`, `lib/pdf-pilot.ts` | the same |
-| Switch | one entry in `lib/pilot-config.ts` | the same |
+| Written for each tool | Where |
+| --- | --- |
+| Settings and processing | `rotate_pdf.py`, `compress_pdf.py`, `extract_pages.py`, `delete_pages.py` in `app/tools/` |
+| Registration | one entry in `app/tools/registry.py` |
+| Words on the page | one entry in `TOOL_WORDS`, `lib/pdf-pilot.ts` |
+| Switch | one entry in `lib/pilot-config.ts` |
+| Hand-over | one `pilot` line in `public/toolnest.js` |
 
 A tool with one PDF in and one PDF out is about 20 lines plus its own work:
 
@@ -36,12 +37,36 @@ def my_tool(source, target, parameters, limits):
 
 These parts were left out on purpose, because no tool uses them yet:
 
-- **Extracting or deleting pages:** nothing. `PageRanges` and `select_pages` are ready.
-- **Splitting:** the result is a ZIP. `FILE_TYPES` describes both uploads and results, so separate the two before
+- **Splitting:** `save_pages` makes each part, but the result is a ZIP. `FILE_TYPES` describes both uploads and results, so separate the two before
   adding ZIP, or visitors could upload ZIP files.
 - **Merging:** a job has one input file. This needs a table that links a job to several files in order, a
   migration, and changes to job creation, deletion and cleanup.
 - **Converting to images:** a page renderer, such as `pypdfium2`.
+
+## Extract PDF Pages and Delete PDF Pages
+
+`POST /api/v1/jobs` with `"tool": "extract-pdf-pages"` or `"delete-pdf-pages"` and `{"pages": "1-3, 5"}`: the pages to
+keep, or the pages to remove. `pages` is required. Pages stay in their original order, each at most once.
+
+Both use `save_pages` in `app/tools/pdf.py`, which copies the wanted pages into a **new document**. Removing the others
+from the original would hide them but leave their content in the file, because bookmarks, links and form fields still lead
+to it. People use these tools to remove private pages, so the tests put a mark in everything that belongs to a page and
+search the whole result for the marks of the others.
+
+- **Kept for the remaining pages:** content, size, rotation, links between them, bookmarks, layers and form fields.
+- **Not carried over:** title and other document properties, page labels, attachments, accessibility tags, scripts of the
+  document, and digital signatures, which cannot be valid for a new file. What a signature looks like stays on its page.
+- A form field shown on several pages becomes one field for each page.
+
+| Failure code | When |
+| --- | --- |
+| `invalid_pages` | A page does not exist |
+| `no_pages_left` | Every page would be deleted |
+| `password_protected`, `invalid_file`, `too_many_pages` | As for every tool |
+
+**Do not rely on this alone for redaction.** Some PDFs give all pages one shared list of resources. Fonts and images that
+only the removed pages used are dropped from it, but less common kinds, such as patterns, are not. The same goes for a page
+whose content the library cannot read.
 
 ## Compress PDF
 
@@ -73,8 +98,11 @@ The job status gives `input_size_bytes` and, once completed, `output_size_bytes`
 - Left as they are: JPEG 2000, fax and PNG-style images, CMYK photos, photos with colour-key masks or special
   decoding, transparency masks, photos over 50 megapixels, and damaged or malformed images. The rest of the file is
   still compressed. A file with only such images may give `not_smaller`.
+- A photo that needs more memory than `JOB_MEMORY_LIMIT_MB` is left as it is too. 48 megapixels needed 536 MB in a
+  measurement on Windows, so photos up to the 50 megapixel limit should fit in the default 1,024 MB.
 - Compressing a result again can shrink it further, and each time costs some photo quality.
-- Only Compress PDF refuses signed files. Rotate PDF changes them, which breaks the signature.
+- Only Compress PDF refuses signed files. Rotate PDF changes them, which breaks the signature. The page tools make a new
+  document without it.
 - The result needs PDF 1.5, so a PDF/A-1 file no longer meets that standard, although it still says so.
 - Colour profiles and camera data inside a photo's JPEG are dropped. PDF viewers use the PDF's own colour space.
 

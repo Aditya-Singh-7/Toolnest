@@ -61,6 +61,11 @@ test('each tool has a switch of its own', () => {
   assert.equal(pilotApi('compress-pdf', { ...base, NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: 'true' }), null);
   assert.equal(pilotApi('compress-pdf', { ...compressOnly, NODE_ENV: 'production' }), null);
   assert.deepEqual(['rotate-pdf', 'compress-pdf', 'merge-pdf', 'constructor'].map(hasPilot), [true, true, false, false]);
+  const flags = { 'rotate-pdf': 'ROTATE_PDF', 'compress-pdf': 'COMPRESS_PDF', 'extract-pdf-pages': 'EXTRACT_PDF_PAGES', 'delete-pdf-pages': 'DELETE_PDF_PAGES' };
+  for (const [name, flag] of Object.entries(flags)) {
+    const env = { ...base, [`NEXT_PUBLIC_${flag}_BACKEND_PILOT`]: 'true' };
+    assert.deepEqual(Object.keys(flags).filter((tool) => pilotApi(tool, env)), [name]);
+  }
 });
 
 test('the compressor uses the same steps with its own settings', async () => {
@@ -68,6 +73,15 @@ test('the compressor uses the same steps with its own settings', async () => {
   await t.run({ level: 'small' });
   assert.deepEqual(t.names(), ['upload', 'create', 'status', 'status', 'status', 'download', 'delete']);
   assert.deepEqual(JSON.parse(t.calls[1].init.body), { file_id: FILE_ID, tool: 'compress-pdf', parameters: { level: 'small' } });
+});
+
+test('the page tools use the same steps with their own settings', async () => {
+  for (const tool of ['extract-pdf-pages', 'delete-pdf-pages']) {
+    const t = setup({}, 100, tool);
+    await t.run({ pages: '1-2, 5' });
+    assert.deepEqual(t.names(), ['upload', 'create', 'status', 'status', 'status', 'download', 'delete']);
+    assert.deepEqual(JSON.parse(t.calls[1].init.body), { file_id: FILE_ID, tool, parameters: { pages: '1-2, 5' } });
+  }
 });
 
 test('a file that cannot be made smaller keeps its upload for another level', async () => {
@@ -123,7 +137,7 @@ test('refused requests give safe messages', async () => {
 });
 
 test('failed jobs are explained and only temporary faults can be retried', async () => {
-  for (const [code, state, retry] of [['invalid_file', 'failed', false], ['password_protected', 'failed', false], ['signed_document', 'failed', false], ['not_smaller', 'failed', true], ['processing_failed', 'failed', false], ['constructor', 'failed', false], ['temporary_failure', 'failed', true], ['processing_timeout', 'failed', true], ['expired', 'expired', true]]) {
+  for (const [code, state, retry] of [['invalid_file', 'failed', false], ['password_protected', 'failed', false], ['signed_document', 'failed', false], ['not_smaller', 'failed', true], ['no_pages_left', 'failed', true], ['processing_failed', 'failed', false], ['constructor', 'failed', false], ['temporary_failure', 'failed', true], ['processing_timeout', 'failed', true], ['expired', 'expired', true]]) {
     const t = setup({ status: () => job('failed', code) });
     await assert.rejects(t.run(), (error) => {
       assert.deepEqual([error.state, error.retry], [state, retry], code);

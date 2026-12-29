@@ -1,8 +1,9 @@
 # PDF pilots: connecting the website to the backend
 
-Private pilots of Rotate PDF and Compress PDF for local development. They are off by default, and **they are not
-production-secure**. With a pilot off, its page works entirely in the browser, exactly as before. Both use the same
-code; this page describes Rotate PDF and lists [what differs for Compress PDF](#compress-pdf).
+Private pilots of Rotate PDF, Compress PDF, Extract PDF Pages and Delete PDF Pages for local development. They are off by default, and **they are not
+production-secure**. With a pilot off, its page works entirely in the browser, exactly as before. All use the same
+code; this page describes Rotate PDF and lists what differs for [Compress PDF](#compress-pdf) and the
+[page tools](#extract-pdf-pages-and-delete-pdf-pages).
 
 ## Turning it on and off
 
@@ -10,8 +11,9 @@ The pilot runs only if all of these are true:
 
 1. The site runs with `npm run dev`. A build made with `npm run build` never contains the pilot, whatever
    the settings say.
-2. The tool's own switch is exactly `true`: `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT` or
-   `NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT`.
+2. The tool's own switch is exactly `true`: `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT`,
+   `NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT`, `NEXT_PUBLIC_EXTRACT_PDF_PAGES_BACKEND_PILOT` or
+   `NEXT_PUBLIC_DELETE_PDF_PAGES_BACKEND_PILOT`.
 3. `NEXT_PUBLIC_API_BASE_URL` is a `localhost` or `127.0.0.1` address without a path.
 
 If a value is not valid, the pilot stays off and the terminal running `npm run dev` says why. There is no
@@ -36,11 +38,13 @@ switch on the page.
    ```text
    NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT=true
    NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT=true
+   NEXT_PUBLIC_EXTRACT_PDF_PAGES_BACKEND_PILOT=true
+   NEXT_PUBLIC_DELETE_PDF_PAGES_BACKEND_PILOT=true
    NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
    ```
 
 4. In the repository root, run `npm install` once, then `npm run dev`.
-5. Open http://localhost:3000/rotate-pdf/ or http://localhost:3000/compress-pdf/ and choose a PDF. The page shows "Private pilot" when it is on.
+5. Open http://localhost:3000/rotate-pdf/, or `/compress-pdf/`, `/extract-pdf-pages/` or `/delete-pdf-pages/`, and choose a PDF. The page shows "Private pilot" when it is on.
    Use `localhost`, not `127.0.0.1`: the API accepts only the exact origin in `CORS_ORIGINS`.
 
 Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`.
@@ -96,6 +100,13 @@ The steps, buttons and failures are the same. The differences:
 - A digitally signed PDF is refused, because compressing would break the signature. The browser version does not check
   for this.
 
+## Extract PDF Pages and Delete PDF Pages
+
+- The body's `parameters` are `{"pages": "1-3, 5"}`: the pages to extract, or the pages to delete.
+- The page checks the selection first. An empty or wrong one, or deleting every page, uploads nothing.
+- The finished file must have the number of pages selected at the click, also if the selection was changed meanwhile.
+- The server's result also keeps bookmarks, working form fields and layers, which the browser version drops.
+
 ## When something fails
 
 | Situation | Message and choices |
@@ -135,12 +146,14 @@ process and the site, then runs `scripts/test-pilot-browser.mjs`:
 - an expired copy and an unreachable server, each followed by a successful second try;
 - a file over 25 MiB, which must not be uploaded and still rotates in the browser;
 - compressing a photo, a file that cannot get smaller, and the Scanned PDF method, which must not upload;
-- a published build made with both flags set to `true`, which must not contain the pilot;
+- extracting and deleting pages, wrong selections, which must not upload, and the browser versions of both;
+- a published build made with every flag set to `true`, which must not contain the pilot;
 - no access token or file name in logs or URLs.
 
 It uses local storage. **Cloudflare R2 is not part of it and has not been tested with a real bucket.**
 
-To run it yourself, start everything as described above with an empty storage directory, send the output of
+To run it yourself, start everything as described above with an empty storage directory and
+`RATE_LIMIT_UPLOADS_PER_MINUTE=60`, because the tests upload more than 10 files a minute, send the output of
 the three backend processes to `.log` files, set the variables listed at the top of the script, and run
 `npm run test:pilot:browser`. On Windows, set `CHROME_PATH` if Chrome is in `C:\Program Files (x86)`.
 

@@ -3,10 +3,10 @@
 The file-processing backend for ToolNest: an API, a background worker and a cleanup process. It is a
 separate application from the Next.js site in the repository root. The site stays a static export,
 processes files in the browser, and does not use this backend. Private pilots, off by default, connect
-the Rotate PDF and Compress PDF pages to it in local development: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
+the pages of four PDF tools to it in local development: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 
-Two tools are available: `rotate-pdf` and `compress-pdf`. [PDF_PLATFORM.md](PDF_PLATFORM.md) explains what they
-share, how compression works and how to set up Cloudflare R2. See [verification status](#verification-status) before relying
+Four tools are available: `rotate-pdf`, `compress-pdf`, `extract-pdf-pages` and `delete-pdf-pages`. [PDF_PLATFORM.md](PDF_PLATFORM.md) explains what they
+share, how each works and how to set up Cloudflare R2. See [verification status](#verification-status) before relying
 on this. It is not ready for public deployment.
 
 ## Architecture
@@ -220,7 +220,7 @@ curl -H "X-Access-Token: TOKEN" -o rotated.pdf http://127.0.0.1:8000/api/v1/jobs
 PowerShell use `curl.exe`, because `curl` is an alias for another command.
 
 To compress instead, send `"tool": "compress-pdf"` with `{"level": "balanced"}`, `small` or `quality`. The job fails with
-`not_smaller` if the file cannot be reduced.
+`not_smaller` if the file cannot be reduced. `extract-pdf-pages` and `delete-pdf-pages` take `{"pages": "1-3, 5"}`.
 
 ### Limits per file
 
@@ -453,8 +453,10 @@ As of 2026-12-29.
 - **Private Rotate PDF pilot:** the job "PDF pilots in Chrome" (called "Rotate PDF pilot in Chrome" before) tests the complete workflow with real
   PostgreSQL and Redis on every push. Its result is on the repository's Actions page. More failure cases were
   tested locally, with SQLite and a Redis imitation.
-- **Compress PDF, the shared PDF engine and the completed R2 adapter:** tested on Windows with SQLite and a Redis
-  imitation. The Actions page shows the result with real PostgreSQL and Redis on Linux. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md).
+- **Compress PDF, the shared PDF engine and the completed R2 adapter:** tested with real
+  PostgreSQL, Redis and isolation at `0ecdc89`. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md).
+- **Extract PDF Pages, Delete PDF Pages and the tests with large photos:** newer than that commit, and tested on Windows with
+  SQLite and a Redis imitation. The Actions page shows the result of the latest commit.
 - **Simulated:** R2, with stubbed responses and a small imitation of the service.
 - **Pending:** Cloudflare R2 with a real bucket, and heavy load.
 - **Not suitable for public deployment yet:** the website's privacy text does not cover uploads.

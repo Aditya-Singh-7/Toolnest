@@ -76,6 +76,28 @@ def make_photo_pdf(photo: bytes | None = None, size=(1600, 1200), space="/Device
     return buffer.getvalue()
 
 
+def make_large_photo(size: tuple[int, int] = (8000, 6000)) -> bytes:
+    """A JPEG with as many pixels as the best phone cameras give: 48 million by default."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    small = Image.effect_noise((size[0] // 5, size[1] // 5), 40)
+    small.resize(size).convert("RGB").save(buffer, "JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def add_photo(content: bytes, photo: bytes, size: tuple[int, int]) -> bytes:
+    """Show a second photo, /Second, on the first page of a file from make_photo_pdf."""
+    buffer = io.BytesIO()
+    with pikepdf.open(io.BytesIO(content)) as pdf:
+        images = pdf.pages[0].Resources.XObject
+        second = pdf.make_stream(photo, dict(images.Photo.items()))
+        second.Width, second.Height = size
+        images.Second = second
+        pdf.save(buffer)
+    return buffer.getvalue()
+
+
 def make_inflating_pdf(megabytes: int) -> bytes:
     """A small valid PDF with a compressed object stream that inflates to the given size.
 

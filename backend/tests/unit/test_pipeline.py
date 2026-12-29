@@ -113,7 +113,7 @@ def test_identical_job_can_be_created_after_failure(pipeline):
         {"pages": "abc"},
         {"pages": "1;2"},
         {"pages": ""},
-        {"pages": "1," * 400 + "1"},
+        {"pages": "1," * 2000 + "1"},
         {"unknown": 1},
     ],
     ids=str,

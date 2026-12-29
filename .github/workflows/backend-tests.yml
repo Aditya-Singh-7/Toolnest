@@ -139,11 +139,15 @@ jobs:
       STORAGE_PROVIDER: local
       LOCAL_STORAGE_DIR: /tmp/pilot/storage
       WORK_DIR: /tmp/pilot/work
+      # The browser tests upload more than 10 files a minute. The limit itself has its own tests.
+      RATE_LIMIT_UPLOADS_PER_MINUTE: "60"
       PYTHONUNBUFFERED: "1"
       NEXT_TELEMETRY_DISABLED: "1"
       # On for this job only. The build below must leave the pilot out even so.
       NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: "true"
       NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT: "true"
+      NEXT_PUBLIC_EXTRACT_PDF_PAGES_BACKEND_PILOT: "true"
+      NEXT_PUBLIC_DELETE_PDF_PAGES_BACKEND_PILOT: "true"
       NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
 
     steps:
@@ -184,11 +188,11 @@ jobs:
           cd ..
           npm run dev > /tmp/pilot/logs/site.log 2>&1 &
           curl -sS -o /dev/null --fail --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8000/api/v1/health
-          for service in database redis; do
+          for service in database redis storage; do
             curl -sS --fail -H "X-Health-Token: $HEALTH_TOKEN" "http://localhost:8000/api/v1/health/$service"; echo
           done
 
-      - name: Rotate and compress PDFs in Chrome
+      - name: Process PDFs in Chrome
         env:
           PILOT_WEB: http://localhost:3000
           PILOT_API: http://localhost:8000

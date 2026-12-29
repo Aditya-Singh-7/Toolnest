@@ -2,6 +2,8 @@
 const FLAGS = {
   'rotate-pdf': 'NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT',
   'compress-pdf': 'NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT',
+  'extract-pdf-pages': 'NEXT_PUBLIC_EXTRACT_PDF_PAGES_BACKEND_PILOT',
+  'delete-pdf-pages': 'NEXT_PUBLIC_DELETE_PDF_PAGES_BACKEND_PILOT',
 } as const;
 type PilotTool = keyof typeof FLAGS;
 type Env = { NODE_ENV?: string; NEXT_PUBLIC_API_BASE_URL?: string } & { [name in (typeof FLAGS)[PilotTool]]?: string };

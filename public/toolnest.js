@@ -309,6 +309,10 @@ function pdfShell(t,o){
  pick()}
 const one=(name,fn)=>async(lib,n,g)=>{const r=await fn(lib,n,g),b=await pdfBlob(await r.save(),r.getPageCount());return `<p class="ok">Done: ${r.getPageCount()} pages.</p>${mk(b,name)}`};
 
+/* private development pilot: this global never exists on the published site (backend/FRONTEND_INTEGRATION.md).
+   settings(n) gives what to send and k, the pages to expect: kept from the click, as the selection can change meanwhile */
+const pilot=(name,settings)=>(f,n,go)=>{let k;if(window.toolnestPdfPilot)window.toolnestPdfPilot({file:f,button:go,change:$('#rs'),out:$('#out'),parameters:()=>{const s=settings(n);k=s.k;return s.send},finish:async b=>{const c=k;cleanup();return `<p class="ok">Done: ${c} pages.</p>${mk(await pdfBlob(await buf(b),c),name)}`},local:go.onclick})};
+
 /* thumbnails you can click to select (split / extract / delete / rotate) */
 function selInit(c,m){const {n,d,pv}=c,rg=$('#rg');let sel=new Set();
  pv.innerHTML=`<div class="row" style="margin-top:0"><button type="button" id="sa">Select all</button><button type="button" id="sx">Clear</button><span class="note" id="sc"></span></div><div class="pgrid" id="pg">${Array.from({length:n},(_,i)=>`<div class="pt" data-i="${i}" role="button" tabindex="0" aria-pressed="false" aria-label="Page ${i+1}"><div class="pi">${d?`<img data-d="${d.id}" data-i="${i+1}" data-r="0" alt="" draggable="false">`:''}<span class="ck">${m==='delete'?'✕':'✓'}</span></div><span class="pn">${i+1}</span></div>`).join('')}</div>`;
@@ -341,14 +345,16 @@ const PDFT={
    let h;if(res.length===1)h=mk(new Blob([res[0][1]],{type:'application/pdf'}),res[0][0]);else{const zip=new JSZip();res.forEach(r=>zip.file(r[0],r[1]));h=mk(await zip.generateAsync({type:'blob'}),'split-pages.zip')}
    return `<p class="ok">Created ${res.length} PDF${res.length>1?'s':''}.</p>${h}`}}),
 'extract-pdf-pages':t=>pdfShell(t,{how:['Add a PDF.','Click the pages you want, or type ranges like 1-3, 5.','Download the new PDF.'],faq:['Can I pick several ranges?','Yes, separate them with commas.'],pv:'Page thumbnails',zm:1,s2:'Select pages to extract',btn:'Extract pages',
-  opts:n=>rgI(n),init:c=>selInit(c,'extract'),go:one('extracted.pdf',(d,n,g)=>sub(d,pgs(g('rg').value,n)))}),
+  opts:n=>rgI(n),init:c=>selInit(c,'extract'),
+  pilot:pilot('extracted.pdf',n=>{const p=pgs($('#rg').value,n);return{k:p.length,send:{pages:runs(p)}}}),
+  go:one('extracted.pdf',(d,n,g)=>sub(d,pgs(g('rg').value,n)))}),
 'delete-pdf-pages':t=>pdfShell(t,{how:['Add a PDF.','Click the pages to delete, or type them.','Download the result.'],faq:['Is the original changed?','No. A new file is created.'],pv:'Page thumbnails',zm:1,s2:'Select pages to delete',btn:'Delete pages',
   opts:n=>`<label>Pages to delete<input id="rg" placeholder="2, 4-5"></label>`,init:c=>selInit(c,'delete'),
+  pilot:pilot('trimmed.pdf',n=>{const p=pgs($('#rg').value,n);if(p.length===n)throw new Error('You cannot delete every page.');return{k:n-p.length,send:{pages:runs(p)}}}),
   go:one('trimmed.pdf',(d,n,g)=>{const x=new Set(pgs(g('rg').value,n)),k=[...Array(n).keys()].filter(i=>!x.has(i));if(!k.length)throw new Error('You cannot delete every page.');return sub(d,k)})}),
 'rotate-pdf':t=>pdfShell(t,{how:['Add a PDF.','Choose pages and an angle; the previews rotate with your choice.','Download the rotated PDF.'],faq:['Is rotation clockwise?','Yes.'],pv:'Rotation preview',zm:1,s2:'Choose pages and angle',btn:'Rotate PDF',
   opts:n=>rgI(n)+'<label>Angle<select id="an"><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270°</option></select></label>',init:c=>selInit(c,'rotate'),
-  /* private development pilot: this global never exists on the published site (backend/FRONTEND_INTEGRATION.md) */
-  pilot:(f,n,go)=>window.toolnestPdfPilot&&window.toolnestPdfPilot({file:f,button:go,change:$('#rs'),out:$('#out'),parameters:()=>({angle:+$('#an').value,pages:runs(pgs($('#rg').value,n))}),finish:async b=>{cleanup();return `<p class="ok">Done: ${n} pages.</p>${mk(await pdfBlob(await buf(b),n),'rotated.pdf')}`},local:go.onclick}),
+  pilot:pilot('rotated.pdf',n=>({k:n,send:{angle:+$('#an').value,pages:runs(pgs($('#rg').value,n))}})),
   go:one('rotated.pdf',(d,n,g)=>{pgs(g('rg').value,n).forEach(i=>{const p=d.getPage(i);p.setRotation(PDFLib.degrees((p.getRotation().angle+ +g('an').value)%360))});return d})}),
 'add-page-numbers':t=>pdfShell(t,{how:['Add a PDF.','Choose position, size, start and format.','Download the numbered PDF.'],faq:['Which font is used?','Helvetica.'],pv:'Page preview',s2:'Choose numbering style',btn:'Add numbers',
   opts:n=>`<label>Position<select id="np"><option value="bottom-center">Bottom center</option><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-center">Top center</option><option value="top-right">Top right</option></select></label><label>Font size<input id="ns" type="number" value="12" min="6" max="48"></label><label>Start at<input id="nst" type="number" value="1" min="0"></label><label>Format<select id="nf"><option value="1">1</option><option value="p">Page 1</option><option value="o">Page 1 of N</option></select></label>`,

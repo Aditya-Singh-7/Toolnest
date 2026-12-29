@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.tools.base import Tool, ToolError, ToolLimits, ToolParameters
-from app.tools.pdf import open_pdf, save_pdf
+from app.tools.pdf import is_signature, open_pdf, save_pdf
 
 if TYPE_CHECKING:
     import pikepdf
@@ -29,7 +29,8 @@ LEVELS = {"balanced": Level(65, 0.75), "small": Level(45, 0.6), "quality": Level
 MIN_IMAGE_BYTES = 20_000
 # Images are not reduced below this length of their longer side, so that scanned text stays legible.
 MIN_SIDE = 1000
-# Decoding takes 4 bytes a pixel, and must fit in JOB_MEMORY_LIMIT_MB together with the document.
+# Such a photo needs up to about 550 MB, which fits in the default JOB_MEMORY_LIMIT_MB. With a lower
+# limit, photos that do not fit are left alone too.
 MAX_IMAGE_PIXELS = 50_000_000
 # A new image must save at least 10%, or the loss of quality is not worth it.
 MAX_IMAGE_RATIO = 0.9
@@ -39,12 +40,6 @@ MAX_FILE_RATIO = 0.99
 
 class CompressParameters(ToolParameters):
     level: Literal["balanced", "small", "quality"] = "balanced"
-
-
-def _is_signature(value: object) -> bool:
-    import pikepdf
-
-    return isinstance(value, pikepdf.Dictionary | pikepdf.Stream) and "/ByteRange" in value
 
 
 def _is_signed(pdf: "pikepdf.Pdf") -> bool:
@@ -59,7 +54,7 @@ def _is_signed(pdf: "pikepdf.Pdf") -> bool:
     for item in pdf.objects:
         if not isinstance(item, dictionaries):
             continue
-        if _is_signature(item) or _is_signature(item.get("/V")):
+        if is_signature(item) or is_signature(item.get("/V")):
             return True
     # Fields and permissions that are not objects of their own.
     waiting = [pdf.Root.get("/AcroForm")]
@@ -75,7 +70,7 @@ def _is_signed(pdf: "pikepdf.Pdf") -> bool:
             if item.objgen in seen:
                 continue
             seen.add(item.objgen)
-        if _is_signature(item) or _is_signature(item.get("/V")):
+        if is_signature(item) or is_signature(item.get("/V")):
             return True
         for key in ("/Fields", "/Kids"):
             children = item.get(key)
@@ -136,8 +131,8 @@ def _encode_again(image: "pikepdf.Stream", level: Level) -> None:
             smaller = photo.resize(size, Image.Resampling.LANCZOS) if scale < 1 else photo
             buffer = io.BytesIO()
             smaller.save(buffer, "JPEG", quality=level.quality, optimize=True)
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-        # Damaged photo: the document keeps the one it has.
+    except (OSError, SyntaxError, ValueError, MemoryError, Image.DecompressionBombError):
+        # Damaged, or too large for JOB_MEMORY_LIMIT_MB: the document keeps the one it has.
         return
     if buffer.tell() > len(original) * MAX_IMAGE_RATIO:
         return

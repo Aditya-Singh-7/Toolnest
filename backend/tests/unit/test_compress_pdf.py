@@ -7,7 +7,14 @@ from PIL import Image
 from app.tools import compress_pdf as module
 from app.tools.base import ToolError, ToolLimits
 from app.tools.compress_pdf import CompressParameters, compress_pdf
-from tests.support import make_pdf, make_photo, make_photo_pdf, read_pages
+from tests.support import (
+    add_photo,
+    make_large_photo,
+    make_pdf,
+    make_photo,
+    make_photo_pdf,
+    read_pages,
+)
 
 
 @pytest.fixture
@@ -175,6 +182,77 @@ def test_transparency_masks_are_left_alone(compress):
     with before, after:
         assert new.SMask.read_raw_bytes() == old.SMask.read_raw_bytes()
         assert len(new.read_raw_bytes()) < len(old.read_raw_bytes())
+
+
+def test_large_photo_is_compressed(compress):
+    size = (8000, 6000)
+    content = make_photo_pdf(make_large_photo(size), size=size)
+    result = compress(content)
+    assert len(result) < len(content) / 2
+    pdf, photo = photo_of(result)
+    with pdf:
+        decoded = Image.open(io.BytesIO(photo.read_raw_bytes()))
+        decoded.load()
+        assert decoded.size == (photo.Width, photo.Height) == (6000, 4500)
+
+
+def two_photos(size: tuple[int, int]) -> bytes:
+    return add_photo(make_photo_pdf(), make_large_photo(size), size)
+
+
+def check_only_the_second_photo_was_kept(before: bytes, after: bytes) -> None:
+    (old_pdf, old), (new_pdf, new) = photo_of(before), photo_of(after)
+    with old_pdf, new_pdf:
+        assert len(new.read_raw_bytes()) < len(old.read_raw_bytes()) / 2
+        old_second, second = (pdf.pages[0].Resources.XObject.Second for pdf in (old_pdf, new_pdf))
+        assert second.read_raw_bytes() == old_second.read_raw_bytes()
+        assert (second.Width, second.Height) == (old_second.Width, old_second.Height)
+
+
+def test_photo_with_too_many_pixels_is_left_alone(compress):
+    size = (8000, 6260)
+    assert size[0] * size[1] > module.MAX_IMAGE_PIXELS
+    content = two_photos(size)
+    check_only_the_second_photo_was_kept(content, compress(content))
+
+
+@pytest.mark.parametrize("step", ["load", "resize", "save"])
+def test_photo_that_does_not_fit_in_memory_is_left_alone(compress, monkeypatch, step):
+    """The real limit is tested on Linux, in tests/integration/test_limits.py."""
+    size = (2000, 1500)
+    content = two_photos(size)
+    real = getattr(Image.Image, step)
+
+    def limited(image, *arguments, **options):
+        if max(image.size) == (max(size) if step != "save" else max(size) * 0.75):
+            raise MemoryError
+        return real(image, *arguments, **options)
+
+    monkeypatch.setattr(Image.Image, step, limited)
+    if step == "load":
+        from PIL import JpegImagePlugin
+
+        file_load = JpegImagePlugin.JpegImageFile.load
+
+        def limited_load(image):
+            if image.size == size:
+                raise MemoryError
+            return file_load(image)
+
+        monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", limited_load)
+    check_only_the_second_photo_was_kept(content, compress(content))
+
+
+def test_lack_of_memory_outside_a_photo_is_a_failure(compress, monkeypatch, tmp_path):
+    """Then nothing can be said about the result, so it must never look like a success."""
+
+    def full(*_, **__):
+        raise MemoryError
+
+    monkeypatch.setattr(module, "save_pdf", full)
+    with pytest.raises(MemoryError):
+        compress(make_photo_pdf())
+    assert not (tmp_path / "out").exists()
 
 
 def test_result_that_is_not_smaller_is_refused(compress):

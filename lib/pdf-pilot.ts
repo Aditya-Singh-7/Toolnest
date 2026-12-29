@@ -26,6 +26,18 @@ const TOOL_WORDS = {
     downloading: 'Getting the compressed PDF…',
     browser: 'Compress in my browser instead',
   },
+  'extract-pdf-pages': {
+    note: 'Private pilot: when you click Extract pages, this file is uploaded to the local test server.',
+    processing: 'Extracting pages…',
+    downloading: 'Getting the new PDF…',
+    browser: 'Extract in my browser instead',
+  },
+  'delete-pdf-pages': {
+    note: 'Private pilot: when you click Delete pages, this file is uploaded to the local test server.',
+    processing: 'Deleting pages…',
+    downloading: 'Getting the new PDF…',
+    browser: 'Delete in my browser instead',
+  },
 };
 export type PilotTool = keyof typeof TOOL_WORDS;
 
@@ -47,6 +59,7 @@ const JOB_ERRORS: Record<string, [message: string, retry: boolean]> = {
   password_protected: ['This PDF is password-protected.', false],
   too_many_pages: ['This PDF has too many pages for the server.', false],
   invalid_pages: ['The selected pages do not exist in this PDF.', false],
+  no_pages_left: ['You cannot delete every page.', true],
   output_too_large: ['The finished PDF is too large for the server.', false],
   signed_document: ['This PDF is digitally signed. Changing it would break the signature.', false],
   // Another level may still work, so trying again makes sense.
