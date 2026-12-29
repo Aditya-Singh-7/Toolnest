@@ -1,0 +1,99 @@
+name: Backend tests
+
+on:
+  push:
+    branches: [backend-phase-2]
+  pull_request:
+    branches: [main, backend-phase-2]
+
+# Read-only: the workflow uses no secrets and cannot change the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python 3.12, PostgreSQL 17, Redis 7
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+
+    # Same versions as backend/docker-compose.test.yml. The credentials are throwaway values for
+    # containers that exist only while this job runs.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: toolnest_test
+          POSTGRES_PASSWORD: toolnest_test
+          POSTGRES_DB: toolnest_test
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U toolnest_test -d toolnest_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://toolnest_test:toolnest_test@127.0.0.1:5432/toolnest_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      # Fail instead of skipping when a service is not configured.
+      REQUIRE_INTEGRATION: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+
+      - name: Lint
+        run: |
+          python -m ruff check --output-format=github .
+          python -m ruff format --check .
+
+      - name: Apply, check and undo migrations
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          REDIS_URL: ${{ env.TEST_REDIS_URL }}
+          HEALTH_TOKEN: ci-only-placeholder-not-a-real-token
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python -m alembic downgrade base
+          python -m alembic upgrade head
+          python -m alembic current
+
+      - name: Unit tests
+        run: python -m pytest tests/unit --junitxml=${{ runner.temp }}/unit.xml
+
+      - name: Integration tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest tests/integration --durations=10 --junitxml=${{ runner.temp }}/integration.xml
+
+      - name: Test summary
+        if: ${{ !cancelled() }}
+        run: >-
+          python ../.github/scripts/test_summary.py
+          "${{ runner.temp }}/unit.xml" "${{ runner.temp }}/integration.xml"
+          >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,86 @@
+import io
+
+import pikepdf
+import pytest
+
+from app.tools.base import ToolError, ToolLimits
+from app.tools.rotate_pdf import RotateParameters, rotate_pdf, select_pages
+from tests.support import make_pdf, read_pages
+
+
+@pytest.fixture
+def rotate(tmp_path):
+    def run(content: bytes, max_pages: int = 100, **parameters: object) -> bytes:
+        source, target = tmp_path / "in", tmp_path / "out"
+        source.write_bytes(content)
+        rotate_pdf(source, target, RotateParameters(**parameters), ToolLimits(max_pages))
+        assert source.read_bytes() == content
+        return target.read_bytes()
+
+    return run
+
+
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_rotates_every_page_by_default(rotate, angle):
+    pages = read_pages(rotate(make_pdf((0, 0, 0)), angle=angle))
+    assert pages == [(100, angle), (101, angle), (102, angle)]
+
+
+def test_rotates_only_selected_pages(rotate):
+    pages = read_pages(rotate(make_pdf((0,) * 5), angle=90, pages="1, 3-4, 4"))
+    assert [rotation for _, rotation in pages] == [90, 0, 90, 90, 0]
+
+
+def test_adds_to_rotation_inherited_from_the_page_tree(rotate):
+    pdf = pikepdf.open(io.BytesIO(make_pdf((0, 0))))
+    pdf.Root.Pages.Rotate = 90
+    buffer = io.BytesIO()
+    pdf.save(buffer)
+    with pikepdf.open(io.BytesIO(rotate(buffer.getvalue(), angle=90, pages="1"))) as result:
+        first, second = result.pages
+        assert first.obj.Rotate == 180
+        inherited = second.obj.get("/Rotate", None) or second.obj.Parent.get("/Rotate")
+        assert inherited == 90
+
+
+def test_preserves_content_and_metadata(rotate):
+    pdf = pikepdf.open(io.BytesIO(make_pdf((0,))))
+    pdf.pages[0].Contents = pdf.make_stream(b"0 0 50 50 re f")
+    pdf.docinfo["/Title"] = "My title"
+    with pdf.open_outline() as outline:
+        outline.root.append(pikepdf.OutlineItem("Chapter", 0))
+    buffer = io.BytesIO()
+    pdf.save(buffer)
+    with pikepdf.open(io.BytesIO(rotate(buffer.getvalue(), angle=90))) as result:
+        assert result.pages[0].Contents.read_bytes() == b"0 0 50 50 re f"
+        assert str(result.docinfo["/Title"]) == "My title"
+        assert [item.title for item in result.open_outline().root] == ["Chapter"]
+
+
+@pytest.mark.parametrize("user_password", ["secret", ""], ids=["locked", "owner-only"])
+def test_protected_files_are_refused(rotate, user_password):
+    encryption = pikepdf.Encryption(owner="owner", user=user_password)
+    with pytest.raises(ToolError, match="password_protected"):
+        rotate(make_pdf((0,), encryption=encryption), angle=90)
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [
+        (b"", "invalid_file"),
+        (b"%PDF-1.7", "invalid_file"),
+        (make_pdf(()), "invalid_file"),
+        (make_pdf((0,) * 3)[:-100], "invalid_file"),
+        (make_pdf((0,) * 6), "too_many_pages"),
+    ],
+    ids=["empty", "header-only", "no-pages", "truncated", "too-many-pages"],
+)
+def test_unusable_files_are_refused(rotate, content, code):
+    with pytest.raises(ToolError, match=code):
+        rotate(content, max_pages=5, angle=90)
+
+
+@pytest.mark.parametrize("pages", ["0", "4", "2-9", "3-1"])
+def test_invalid_page_selection(pages):
+    with pytest.raises(ToolError, match="invalid_pages"):
+        select_pages(pages, 3)

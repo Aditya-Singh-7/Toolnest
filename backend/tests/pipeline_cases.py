@@ -1,0 +1,242 @@
+"""End-to-end cases, run by both suites.
+
+tests/unit runs them with SQLite and an in-memory Redis imitation; tests/integration runs the
+same cases with real PostgreSQL and Redis. Both use the real API, queue library, worker, sandbox
+process and local storage.
+"""
+
+import threading
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.db.models import Job, StoredFile, utcnow
+from app.services import jobs
+from app.storage.base import StorageError
+from tests.support import make_pdf, read_pages
+
+
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr(jobs, "RETRY_DELAYS_SECONDS", (0,))
+
+
+def test_rotate_pdf_end_to_end(pipeline):
+    original = make_pdf((0, 0, 90, 270))
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(original, angle=90, pages="2-4")
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["progress"], job["error"]) == ("completed", 100, None)
+    assert job["completed_at"]
+
+    response = pipeline.download(job_id, headers)
+    assert response.status_code == 200
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.headers["Content-Disposition"].startswith('attachment; filename="doc-rotated')
+    assert int(response.headers["Content-Length"]) == len(response.content)
+    # Same pages in the same order; 270 + 90 wraps around to 0.
+    assert read_pages(response.content) == [(100, 0), (101, 90), (102, 180), (103, 0)]
+
+    with pipeline.database.transaction() as session:
+        stored = session.scalar(select(StoredFile).where(StoredFile.kind == "input"))
+        with pipeline.storage.open(stored.storage_key) as content:
+            assert content.read() == original, "the upload must not be modified"
+
+
+@pytest.mark.parametrize(
+    ("content", "parameters", "code"),
+    [
+        (b"%PDF-1.7\nnot really a pdf", {}, "invalid_file"),
+        (make_pdf((0,) * 5)[:-200], {}, "invalid_file"),
+        (make_pdf((0, 0)), {"pages": "3"}, "invalid_pages"),
+    ],
+    ids=["garbage", "truncated", "page-out-of-range"],
+)
+def test_bad_input_fails_without_retry(pipeline, content, parameters, code):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(content, **parameters)
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["error"]["code"]) == ("failed", code)
+    assert pipeline.download(job_id, headers).status_code == 409
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(Job.retry_count)) == 0
+        assert session.scalar(select(func.count()).select_from(StoredFile)) == 1
+
+
+def test_temporary_failure_is_retried(pipeline, monkeypatch):
+    real_open, calls = pipeline.storage.open, []
+
+    def flaky(key):
+        calls.append(key)
+        if len(calls) == 1:
+            raise StorageError("temporary")
+        return real_open(key)
+
+    monkeypatch.setattr(pipeline.storage, "open", flaky)
+    with pipeline.worker():
+        job_id, headers = pipeline.submit()
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(Job.retry_count)) == 1
+
+
+def test_retries_are_limited(pipeline, monkeypatch):
+    calls = []
+
+    def broken(key):
+        calls.append(key)
+        raise StorageError("still broken")
+
+    monkeypatch.setattr(pipeline.storage, "open", broken)
+    with pipeline.worker():
+        job_id, headers = pipeline.submit()
+        job = pipeline.wait(job_id, headers)
+    assert job["error"]["code"] == "temporary_failure"
+    assert "broken" not in str(job)
+    assert len(calls) == pipeline.settings.job_max_retries + 1
+
+
+def test_duplicate_messages_run_once(pipeline, monkeypatch):
+    real_open, calls = pipeline.storage.open, []
+    monkeypatch.setattr(pipeline.storage, "open", lambda key: calls.append(key) or real_open(key))
+    job_id, headers = pipeline.submit()
+    for _ in range(3):
+        pipeline.queue.enqueue(job_id)
+    with pipeline.worker():
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+        pipeline.queue.broker.join("jobs", timeout=10_000)
+    assert len(calls) == 1
+
+
+def test_only_one_worker_can_claim_a_job(pipeline):
+    job_id, _ = pipeline.submit()
+    barrier, claimed = threading.Barrier(5), []
+
+    def claim():
+        barrier.wait()
+        with pipeline.database.transaction() as session:
+            claimed.append(jobs.claim_job(session, jobs.UUID(job_id)))
+
+    threads = [threading.Thread(target=claim) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(claimed) == 5
+    assert sum(job is not None for job in claimed) == 1
+
+
+def test_lost_message_is_sent_again_by_cleanup(pipeline):
+    job_id, headers = pipeline.submit()
+    pipeline.queue.broker.flush_all()
+    with pipeline.database.transaction() as session:
+        session.execute(update(Job).values(queued_at=utcnow() - timedelta(hours=1)))
+    assert pipeline.cleaner.run().jobs_requeued == 1
+    assert pipeline.cleaner.run().jobs_requeued == 0
+    with pipeline.worker():
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+
+
+def test_interrupted_job_is_recovered_and_old_worker_is_ignored(pipeline):
+    job_id, headers = pipeline.submit()
+    with pipeline.database.transaction() as session:
+        lost = jobs.claim_job(session, jobs.UUID(job_id))
+        session.execute(update(Job).values(started_at=utcnow() - timedelta(hours=1)))
+    assert pipeline.cleaner.run().jobs_recovered == 1
+    # The first worker turns out to be alive and reports late.
+    with pipeline.database.transaction() as session:
+        assert jobs.fail_job(session, lost.id, lost.attempt, "processing_failed") is None
+    assert pipeline.status(job_id, headers)["status"] == "queued"
+    with pipeline.worker():
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+
+
+def test_expired_files_and_records_are_removed(pipeline):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit()
+        pipeline.wait(job_id, headers)
+    root = pipeline.settings.local_storage_dir
+    assert len([p for p in root.rglob("*") if p.is_file()]) == 2
+
+    assert pipeline.cleaner.run().files_deleted == 0, "nothing has expired yet"
+    with pipeline.database.transaction() as session:
+        past = utcnow() - timedelta(minutes=1)
+        session.execute(update(Job).values(expires_at=past))
+        session.execute(update(StoredFile).values(expires_at=past))
+    assert pipeline.client.get(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 404
+    assert pipeline.cleaner.run().files_deleted == 2
+    assert list(root.iterdir()) == []
+    assert pipeline.cleaner.run().files_deleted == 0
+
+    with pipeline.database.transaction() as session:
+        assert set(session.scalars(select(StoredFile.original_filename))) == {""}
+        old = utcnow() - timedelta(days=30)
+        session.execute(update(Job).values(expires_at=old))
+        session.execute(update(StoredFile).values(deleted_at=old))
+    assert pipeline.cleaner.run().records_purged == 3
+
+
+def test_file_in_use_is_not_deleted(pipeline):
+    job_id, _ = pipeline.submit()
+    with pipeline.database.transaction() as session:
+        jobs.claim_job(session, jobs.UUID(job_id))
+        session.execute(update(StoredFile).values(expires_at=utcnow() - timedelta(minutes=1)))
+    assert pipeline.cleaner.run().files_deleted == 0
+
+
+def test_deleted_job_is_hidden_and_its_files_removed(pipeline):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit()
+        pipeline.wait(job_id, headers)
+    url = f"/api/v1/jobs/{job_id}"
+    assert pipeline.client.delete(url, headers=headers).status_code == 204
+    assert pipeline.client.get(url, headers=headers).status_code == 404
+    assert pipeline.download(job_id, headers).status_code == 404
+    assert pipeline.client.delete(url, headers=headers).status_code == 404
+    assert pipeline.cleaner.run().files_deleted == 2
+
+
+def test_result_of_a_job_deleted_while_running_is_discarded(pipeline, monkeypatch):
+    job_id, headers = pipeline.submit()
+    real_save = pipeline.storage.save
+
+    def delete_then_save(*args):
+        pipeline.client.delete(f"/api/v1/jobs/{job_id}", headers=headers)
+        real_save(*args)
+
+    monkeypatch.setattr(pipeline.storage, "save", delete_then_save)
+    pipeline.runner.run(job_id)
+    with pipeline.database.transaction() as session:
+        job = session.scalar(select(Job))
+        assert (job.status, job.error_code) == ("failed", "deleted")
+    assert pipeline.cleaner.run().files_deleted == 2
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"status": "unknown"},
+        {"progress": 101},
+        {"retry_count": -1},
+        {"status": "completed"},
+        {"status": "failed"},
+    ],
+    ids=str,
+)
+def test_database_rejects_invalid_jobs(pipeline, values):
+    pipeline.submit()
+    with pytest.raises(IntegrityError), pipeline.database.transaction() as session:
+        session.execute(update(Job).values(**values))
+
+
+def test_database_rejects_duplicate_live_jobs_and_missing_files(pipeline):
+    pipeline.submit()
+    with pipeline.database.transaction() as session:
+        job = session.scalar(select(Job))
+        copy = {c.key: getattr(job, c.key) for c in Job.__table__.columns if c.key not in ("id",)}
+    with pytest.raises(IntegrityError), pipeline.database.transaction() as session:
+        session.add(Job(**copy))
+    with pytest.raises(IntegrityError), pipeline.database.transaction() as session:
+        session.add(Job(**copy | {"dedupe_key": "other", "input_file_id": jobs.UUID(int=1)}))

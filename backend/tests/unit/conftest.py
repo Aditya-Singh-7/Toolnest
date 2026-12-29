@@ -1,0 +1,110 @@
+import json
+from contextlib import contextmanager
+from unittest.mock import Mock
+
+import fakeredis
+import pytest
+from alembic.config import Config
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from dramatiq.brokers.redis import RedisBroker
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+
+from app.core.config import BACKEND_DIR
+from app.db.session import Database
+from app.main import create_app
+from app.worker.queue import JobQueue
+from tests.conftest import HEALTH_TOKEN
+from tests.support import open_pipeline
+
+ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
+
+
+@pytest.fixture
+def make_app(make_settings):
+    """Create an app whose PostgreSQL and Redis clients are mocks."""
+
+    def factory(**overrides: object) -> FastAPI:
+        app = create_app(make_settings(**overrides))
+        app.state.database.close()
+        app.state.redis.close()
+        app.state.queue.close()
+        app.state.queue = Mock()
+        app.state.database = Mock()
+        app.state.redis = Mock()
+        return app
+
+    return factory
+
+
+@pytest.fixture
+def app(make_app) -> FastAPI:
+    return make_app()
+
+
+@pytest.fixture
+def client(app: FastAPI):
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def auth() -> dict[str, str]:
+    return {"X-Health-Token": HEALTH_TOKEN}
+
+
+@pytest.fixture
+def read_logs(log_output):
+    """Return the JSON log entries written so far."""
+
+    def read() -> list[dict]:
+        return [json.loads(line) for line in log_output.getvalue().splitlines()]
+
+    return read
+
+
+@pytest.fixture
+def make_pipeline(make_settings, tmp_path):
+    """The whole pipeline with SQLite for PostgreSQL and fakeredis for Redis."""
+
+    @contextmanager
+    def factory(**overrides: object):
+        settings = make_settings(
+            **{
+                "local_storage_dir": tmp_path / "storage",
+                "work_dir": tmp_path / "work",
+                "storage_min_free_bytes": 0,
+            }
+            | overrides
+        )
+        engine = create_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+        event.listen(
+            engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON")
+        )
+        with engine.begin() as connection:
+            run_migration(connection, "upgrade")
+        client = fakeredis.FakeRedis(server=fakeredis.FakeServer())
+        broker = RedisBroker(client=client, middleware=[], namespace="unit")
+        with open_pipeline(settings, Database(settings, engine), JobQueue(broker)) as pipeline:
+            yield pipeline
+
+    return factory
+
+
+@pytest.fixture
+def pipeline(make_pipeline):
+    with make_pipeline() as value:
+        yield value
+
+
+def run_migration(connection, direction: str) -> None:
+    """Apply the real migration files to a SQLite connection."""
+    revisions = list(ScriptDirectory.from_config(Config(ALEMBIC_INI)).walk_revisions())
+    if direction == "upgrade":
+        revisions.reverse()
+    with Operations.context(MigrationContext.configure(connection)):
+        for revision in revisions:
+            getattr(revision.module, direction)()

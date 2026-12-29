@@ -1,0 +1,55 @@
+"""Store validated uploads."""
+
+import logging
+from datetime import timedelta
+from typing import BinaryIO
+
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.logging import describe_exception
+from app.db.models import StoredFile, utcnow
+from app.files.validation import display_name, safe_name, validate_upload
+from app.services.access import new_token
+from app.storage.base import Storage, StorageError, new_key
+
+logger = logging.getLogger(__name__)
+
+
+def store_upload(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    *,
+    filename: str | None,
+    content_type: str | None,
+    content: BinaryIO,
+) -> tuple[StoredFile, str]:
+    """Validate and store an upload. Returns the file and its access token."""
+    file_type, size = validate_upload(filename, content_type, content, settings.max_upload_bytes)
+    token, token_hash = new_token()
+    now = utcnow()
+    stored = StoredFile(
+        kind="input",
+        original_filename=display_name(filename or ""),
+        safe_filename=safe_name(filename or "", file_type.extension),
+        mime_type=file_type.mime_type,
+        detected_type=file_type.id,
+        size_bytes=size,
+        storage_provider=storage.provider,
+        storage_key=new_key(file_type.extension),
+        access_token_hash=token_hash,
+        created_at=now,
+        expires_at=now + timedelta(seconds=settings.file_retention_seconds),
+    )
+    # The record comes first: if we crash while saving, cleanup still knows what to delete.
+    session.add(stored)
+    session.commit()
+    try:
+        storage.save(stored.storage_key, content, file_type.mime_type)
+    except StorageError as exc:
+        logger.error("Could not store an upload", extra={"fields": describe_exception(exc)})
+        stored.expires_at = now
+        session.commit()
+        raise
+    return stored, token
