@@ -1,0 +1,47 @@
+# Continuing ToolNest development on another computer
+
+As of 2026-12-29. All work is on the branch `backend-phase-2`; `main` holds only the public website.
+
+## Where things stand
+
+- **Done:** Phase 1, Phase 2, the private Rotate PDF pilot, and the security and production readiness work.
+  All GitHub Actions checks passed at `974bed6`. See [PHASE2_COMPLETION_REPORT.md](PHASE2_COMPLETION_REPORT.md).
+- **Next:** approve [STAGING_PLAN.md](STAGING_PLAN.md) and answer the three decisions at its end. The first
+  step is the Docker files and their test in GitHub Actions, which needs no server and costs nothing.
+- **Pending:** a real Cloudflare R2 bucket, a test under heavy load, and the website's privacy text.
+
+## Setting up
+
+You need Git, Python 3.12 or newer and Node.js 24 (the pilot tests do not run on Node.js 20). PostgreSQL and
+Redis are needed only to run the whole backend; the unit tests need neither. Commands are for PowerShell.
+
+```powershell
+git clone --branch backend-phase-2 https://github.com/Aditya-Singh-7/Toolnest.git
+cd Toolnest
+npm ci
+npm run test:pilot
+cd backend
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest tests/unit
+```
+
+Expected on Windows: 12 pilot tests pass, and 340 unit tests pass with 2 skipped.
+
+Git ignores local settings, so create them again where needed:
+
+- `backend/.env`, to run the backend: copy `backend/.env.example` and follow [README.md](README.md#environment-setup).
+- `.env.development.local`, to turn the pilot on locally: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
+- The Git name and email for this repository: `git config user.name` and `git config user.email`. Use the
+  GitHub noreply address, because the repository is public.
+
+## Working rules
+
+- Work only on `backend-phase-2`. Do not change, merge into or deploy to `main`.
+- Commit, push, deploy or buy something only after explicit approval.
+- Keep the pilot off by default and out of published builds. Do not break the browser-based tools.
+- Never put real credentials in the repository, the workflow or a chat. Scan for secrets before every push.
+- Do not add dependencies, services or architecture without need.
+- Add tests for each change. Do not report a test as passed unless it ran, and do not call R2 tested until a
+  real bucket was used.
+- Worker isolation, PostgreSQL and Redis are tested on Linux by GitHub Actions, which runs on every push.
