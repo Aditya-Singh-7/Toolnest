@@ -29,6 +29,12 @@ def main(paths: list[str]) -> None:
             f"| {seconds:.0f} s |"
         )
         problems += sorted(failed)
+        for case in cases:
+            for reason in (*case.findall("failure"), *case.findall("error")):
+                # An annotation, which GitHub shows on the run page. "%", "\r" and "\n" must be escaped.
+                text = f"{case.get('name')}: {reason.get('message') or reason.text or ''}"[:500]
+                text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                print(f"::error::{text}", file=sys.stderr)
     if problems:
         lines += ["", "### Failed", ""] + [f"- `{name}`" for name in problems]
     lines += ["", "Cloudflare R2 is tested with stubbed responses only; no live bucket is used."]

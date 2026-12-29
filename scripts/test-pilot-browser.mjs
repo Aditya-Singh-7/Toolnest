@@ -77,6 +77,9 @@ function onMessage({ data }) {
     urls.push(url);
     const token = Object.entries(headers).find(([name]) => name.toLowerCase() === 'x-access-token')?.[1];
     if (token) tokens.add(token);
+  } else if (method === 'Fetch.requestPaused') {
+    // Only while a test holds the status requests: everything else continues.
+    if (params.request.method !== 'GET') page('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {});
   } else if (method === 'Runtime.consoleAPICalled') {
     consoleLines.push(params.args.map((arg) => arg.value ?? arg.description).join(' '));
   } else if (method === 'Runtime.exceptionThrown') {
@@ -180,12 +183,15 @@ test('upload, job, processing, download and cleanup', async () => {
 
 test('cancelling deletes the job and its files', async () => {
   await open(WEB, 'private-name.pdf');
+  // Hold the status answers. Otherwise a fast worker finishes before Cancel can be pressed.
+  await page('Fetch.enable', { patterns: [{ urlPattern: `${API}/api/v1/jobs/*` }] });
   await press('Rotate PDF');
-  await waitFor('queued');
-  await until('the job exists', () => calls().includes('GET /jobs/ID'), 10);
+  await until('the job exists', () => calls().includes('GET /jobs/ID'));
+  assert.equal(await status(), 'queued');
   await press('Cancel');
   await waitFor('cancelled');
   await until('the job is deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
+  await page('Fetch.disable');
   await until('cleanup removes its files', async () => (await storedFiles()) === 0);
 });
 
