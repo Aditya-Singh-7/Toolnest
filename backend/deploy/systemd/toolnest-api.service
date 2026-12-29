@@ -1,0 +1,38 @@
+[Unit]
+Description=ToolNest API
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+User=toolnest
+Group=toolnest
+WorkingDirectory=/opt/toolnest/backend
+# Read by systemd as root, so the service user needs no access to the file.
+EnvironmentFile=/etc/toolnest/backend.env
+Environment=LOCAL_STORAGE_DIR=/var/lib/toolnest/storage WORK_DIR=/var/lib/toolnest/work
+StateDirectory=toolnest
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/toolnest/backend/.venv/bin/python -m uvicorn app.main:create_app --factory --no-server-header --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+MemoryMax=512M
+TasksMax=128
+
+# The service can change only /var/lib/toolnest and its own temporary folder.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

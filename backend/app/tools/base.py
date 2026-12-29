@@ -38,6 +38,7 @@ class Tool:
     # A key of app.files.validation.FILE_TYPES, which also defines the output's signature.
     output_type: str
     output_suffix: str
-    # Reads the first path and writes the second. Runs in the worker's sandbox process, so
-    # import heavy libraries inside the function: the API imports this module too.
+    # Reads the first path and writes the second, which exists and is empty. It cannot create other
+    # files, start processes or use the network. Runs in the worker's sandbox process, so import
+    # heavy libraries inside the function: the API imports this module too.
     process: Callable[[Path, Path, ToolParameters, ToolLimits], None]

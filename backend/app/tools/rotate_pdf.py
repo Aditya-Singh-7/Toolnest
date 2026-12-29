@@ -62,7 +62,9 @@ def rotate_pdf(
             for index in select_pages(parameters.pages, page_count):
                 # Relative: a page that is already rotated turns further.
                 pdf.pages[index].rotate(parameters.angle, relative=True)
-            pdf.save(target)
+            # Given a path, save() may want to create a temporary file, which the sandbox forbids.
+            with target.open("wb") as output:
+                pdf.save(output)
             if ran_out_of_memory(pdf.get_warnings()):
                 raise ToolError("processing_failed")
     except pikepdf.PasswordError:

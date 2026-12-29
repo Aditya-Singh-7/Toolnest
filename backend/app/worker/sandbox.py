@@ -1,11 +1,13 @@
 """Run a tool in a separate process.
 
 Documents are untrusted and parsed by native code, so the work happens in a process that can be
-killed, has resource limits (on Linux) and receives no credentials.
+killed and receives no credentials. On Linux it also has resource limits and is isolated from the
+network, other processes and all files but its own: see app.tools.isolation.
 """
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from dataclasses import asdict
@@ -17,6 +19,17 @@ from app.tools.base import RESULT_NAME, ToolError, ToolLimits
 
 # Everything the child needs from the parent's environment. Never add settings here.
 _PASSED_VARIABLES = ("PATH", "SYSTEMROOT", "LANG", "LC_ALL")
+COMMAND = [sys.executable, "-P", "-m", "app.tools"]
+_MAX_RESULT_BYTES = 1000
+
+
+def is_plain_file(path: Path) -> bool:
+    """False for links, pipes and anything else that could lead the worker to other data."""
+    try:
+        found = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_nlink == 1
 
 
 def run_tool(
@@ -24,6 +37,10 @@ def run_tool(
 ) -> None:
     """Process source into target. Raises ToolError if it cannot be done."""
     directory = target.parent
+    result = directory / RESULT_NAME
+    # The process may only write to files that exist, so it cannot fill the disk with others.
+    target.touch(mode=0o600)
+    result.touch(mode=0o600)
     request = {
         "tool": tool,
         "parameters": parameters,
@@ -33,6 +50,8 @@ def run_tool(
         "memory_bytes": settings.job_memory_limit_mb * 1024 * 1024,
         "cpu_seconds": settings.job_timeout_seconds + 5,
         "output_bytes": settings.max_output_bytes,
+        "parent": os.getpid(),
+        "require_isolation": settings.is_production,
     }
     environment = {name: os.environ[name] for name in _PASSED_VARIABLES if name in os.environ}
     environment |= {name: str(directory) for name in ("TMPDIR", "TEMP", "TMP", "HOME")}
@@ -44,8 +63,8 @@ def run_tool(
         else {"start_new_session": True}
     )
     try:
-        subprocess.run(
-            [sys.executable, "-P", "-m", "app.tools"],
+        subprocess.run(  # noqa: S603
+            COMMAND,
             input=json.dumps(request).encode(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -58,10 +77,13 @@ def run_tool(
     except subprocess.TimeoutExpired:
         raise ToolError("processing_timeout") from None
 
+    if not is_plain_file(target) or not is_plain_file(result):
+        raise ToolError("processing_failed")
     try:
-        error = json.loads((directory / RESULT_NAME).read_text(encoding="utf-8"))["error"]
-    except (OSError, ValueError, KeyError):
+        with result.open("rb") as report:
+            error = json.loads(report.read(_MAX_RESULT_BYTES))["error"]
+    except (OSError, ValueError, KeyError, TypeError):
         # The child died before reporting: a crash, or a memory or file size limit.
         raise ToolError("processing_failed") from None
     if error:
-        raise ToolError(error)
+        raise ToolError(str(error))

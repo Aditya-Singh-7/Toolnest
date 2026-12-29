@@ -6,10 +6,11 @@ import threading
 
 import dramatiq
 
-from app.core.config import Settings, get_settings
+from app.core.config import ConfigurationError, Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import Database
 from app.storage.factory import create_storage
+from app.tools import isolation
 from app.worker.queue import ACTOR_NAME, QUEUE_NAME, JobQueue, create_broker
 from app.worker.runner import JobRunner
 
@@ -25,9 +26,21 @@ def create_worker(
     )
 
 
+def check_isolation(settings: Settings) -> None:
+    if isolation.is_supported():
+        return
+    problem = (
+        "PDF processing cannot be isolated: it needs Linux 6.2 or newer on x86-64, with Landlock"
+    )
+    if settings.is_production:
+        raise ConfigurationError(problem)
+    logger.warning(problem)
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings)
+    check_isolation(settings)
     database = Database(settings)
     queue = JobQueue(create_broker(settings))
     runner = JobRunner(settings, database, create_storage(settings), queue)

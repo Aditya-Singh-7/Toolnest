@@ -58,6 +58,7 @@ backend/
     storage/           Storage interface, local disk and Cloudflare R2
     tools/             One module per tool, and the sandbox entry point
     worker/            Queue, worker process and job execution
+  deploy/systemd/      Example services, not deployed
   migrations/          Alembic environment and versions
   tests/unit/          No services needed
   tests/pipeline_cases.py  End-to-end cases shared by both suites
@@ -263,6 +264,30 @@ Nothing has been deployed yet. Before a deployment:
   PostgreSQL and Redis off public interfaces.
 - Provide secrets through the server environment or a `.env` readable only by the service user.
 
+### Worker isolation
+
+Each job runs in its own process. On Linux 6.2 or newer (x86-64), before it opens the file, that process
+permanently gives up everything it does not need:
+
+- **Files (Landlock):** it can read its input and the installed program, and write only its output and a
+  small result file. It cannot read `.env`, other uploads or anything else, or create files.
+- **Network and processes (seccomp):** it cannot open a socket, start a program or process, or signal,
+  inspect or change another process.
+- **Resources:** limits on memory, CPU time, output size and open files, and a lower CPU priority.
+- **Lifetime:** it ends when its worker ends, even if the worker is killed.
+
+The worker then accepts only ordinary files as output, never links. In production the worker does not
+start, and a job does not run, on a system that cannot do this. In development it logs a warning
+instead: Windows and macOS have the separate process and time limit, but no isolation.
+
+`deploy/systemd/` has example services for a server. They are templates; nothing is deployed. They give the
+services a separate user and a read-only system, and cap the worker as a whole at 2.5 GB of memory
+and 1.5 processor cores.
+
+**Server cost:** `WORKER_THREADS` x `JOB_MEMORY_LIMIT_MB` (2 x 1 GB by default) can be in use at once, plus
+about 1 GB for the worker, API, PostgreSQL and Redis with room to spare on top. Plan for a server with 4 GB
+of memory. For a smaller one set `WORKER_THREADS=1` and lower `MemoryMax` to match.
+
 ## Tests and lint
 
 ```bash
@@ -359,8 +384,8 @@ yet.
 - Never run on a real Cloudflare R2 bucket.
 - Uploads are anonymous and there is no rate limit per client. The limit per file does not stop someone
   who uploads many files.
-- The sandbox process has a time limit everywhere, but memory, CPU and output limits only on Linux. It
-  is not isolated from the file system or network.
+- Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
+- An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
 - PDFs with structural damage are refused, even if some viewers can open them.
 - Only direct dependencies are pinned; the packages they pull in are not locked.
 - A timed-out API request keeps its thread until its own work ends.
@@ -378,7 +403,7 @@ As of 2026-12-29.
   tested locally, with SQLite and a Redis imitation.
 - **Simulated:** R2, with stubbed responses.
 - **Pending:** Cloudflare R2 with a real bucket, and heavy load.
-- **Not suitable for public deployment yet:** there is no rate limit per client, the worker is not
-  isolated from the server's files and network, and the website's privacy text does not cover uploads.
+- **Not suitable for public deployment yet:** there is no rate limit per client, and the website's
+  privacy text does not cover uploads.
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

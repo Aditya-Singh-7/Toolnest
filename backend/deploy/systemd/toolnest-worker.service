@@ -1,0 +1,53 @@
+[Unit]
+Description=ToolNest PDF worker
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+User=toolnest
+Group=toolnest
+WorkingDirectory=/opt/toolnest/backend
+# Read by systemd as root, so the service user needs no access to the file.
+EnvironmentFile=/etc/toolnest/backend.env
+Environment=LOCAL_STORAGE_DIR=/var/lib/toolnest/storage WORK_DIR=/var/lib/toolnest/work
+StateDirectory=toolnest
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/toolnest/backend/.venv/bin/python -m app.worker
+Restart=always
+RestartSec=5
+# JOB_TIMEOUT_SECONDS plus 30 seconds to finish current jobs, and a margin.
+TimeoutStopSec=120
+KillMode=mixed
+
+# For all jobs together: WORKER_THREADS x JOB_MEMORY_LIMIT_MB plus 512 MB for the worker itself.
+MemoryMax=2560M
+MemorySwapMax=0
+# A job that exceeds it fails; the worker carries on.
+OOMPolicy=continue
+# 100% is one processor core. Leave some for the API, PostgreSQL and Redis.
+CPUQuota=150%
+CPUWeight=50
+IOWeight=50
+TasksMax=128
+# PostgreSQL, Redis and storage on this server. Remove both lines for Cloudflare R2.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+# The service can change only /var/lib/toolnest and its own temporary folder.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

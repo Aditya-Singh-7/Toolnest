@@ -71,6 +71,14 @@ jobs:
           python -m ruff check --output-format=github .
           python -m ruff format --check .
 
+      - name: Check the example systemd services
+        run: |
+          sudo mkdir -p /opt/toolnest/backend/.venv/bin
+          sudo ln -s "$(command -v python)" /opt/toolnest/backend/.venv/bin/python
+          problems=$(systemd-analyze verify --man=no deploy/systemd/*.service 2>&1 | grep toolnest || true)
+          echo "$problems"
+          test -z "$problems"
+
       - name: Apply, check and undo migrations
         env:
           ENVIRONMENT: test
