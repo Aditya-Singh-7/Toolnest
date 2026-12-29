@@ -19,7 +19,9 @@ PUBLIC = {
     ("GET", "/docs/oauth2-redirect"),
     ("GET", "/openapi.json"),
 }
-DIAGNOSTICS = {("GET", f"/api/v1/health/{name}") for name in ("database", "redis", "cleanup")}
+DIAGNOSTICS = {
+    ("GET", f"/api/v1/health/{name}") for name in ("database", "redis", "storage", "cleanup")
+}
 JOB = "/api/v1/jobs/{job_id}"
 OWNED = {("POST", "/api/v1/jobs"), ("GET", JOB), ("GET", f"{JOB}/download"), ("DELETE", JOB)}
 

@@ -4,7 +4,8 @@ import pikepdf
 import pytest
 
 from app.tools.base import ToolError, ToolLimits
-from app.tools.rotate_pdf import RotateParameters, ran_out_of_memory, rotate_pdf, select_pages
+from app.tools.pdf import ran_out_of_memory, select_pages
+from app.tools.rotate_pdf import RotateParameters, rotate_pdf
 from tests.support import make_inflating_pdf, make_pdf, read_pages
 
 

@@ -5,7 +5,7 @@ import { TOOLS, CATS, STATIC, SITE, CONTACT_EMAIL, CAT_OF, catOf, abs } from '@/
 import { SEO } from '@/lib/seo';
 import { CATEGORY, ALL_TOOLS_PAGE, CONTENT } from '@/lib/content';
 import { toolHtml, categoryHtml, toolsHtml, nameOf } from '@/lib/html';
-import { rotatePilotApi } from '@/lib/pilot-config';
+import { hasPilot, pilotApi } from '@/lib/pilot-config';
 
 export const dynamicParams = false;
 type Props = { params: Promise<{ slug: string }> };
@@ -116,13 +116,13 @@ export default async function Page({ params }: Props) {
       ld.push({ '@context': 'https://schema.org', '@type': 'WebApplication', name: label, url: abs(`/${slug}/`), description: i.desc, applicationCategory: 'UtilitiesApplication', operatingSystem: 'Any (web browser)', browserRequirements: 'Requires JavaScript', isAccessibleForFree: true });
     }
   }
-  // Private pilot, off by default. `next build` drops this branch, so published pages never contain it.
+  // Private pilots, off by default. `next build` drops this branch, so published pages never contain it.
   let pilot: ReactNode = null;
-  if (process.env.NODE_ENV === 'development' && slug === 'rotate-pdf') {
-    const api = rotatePilotApi(process.env);
+  if (process.env.NODE_ENV === 'development' && hasPilot(slug)) {
+    const api = pilotApi(slug, process.env);
     if (api) {
-      const { default: RotatePilot } = await import('./rotate-pilot');
-      pilot = <RotatePilot api={api} />;
+      const { default: PdfPilot } = await import('./pdf-pilot');
+      pilot = <PdfPilot api={api} tool={slug} />;
     }
   }
   return (

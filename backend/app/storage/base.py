@@ -34,6 +34,9 @@ class Storage(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
+    def check(self) -> None:
+        """Raise StorageError if objects cannot be reached. Changes nothing."""
+
 
 def new_key(extension: str) -> str:
     """A random key in its own directory, containing nothing supplied by the user."""

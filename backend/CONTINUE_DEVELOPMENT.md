@@ -6,6 +6,8 @@ As of 2026-12-29. All work is on the branch `backend-phase-2`; `main` holds only
 
 - **Done:** Phase 1, Phase 2, the private Rotate PDF pilot, and the security and production readiness work.
   All GitHub Actions checks passed at `974bed6`. See [PHASE2_COMPLETION_REPORT.md](PHASE2_COMPLETION_REPORT.md).
+- **Done, tested on Windows:** a shared PDF engine, Compress PDF with its own private pilot, and the completed R2
+  adapter. Check the Actions page for the result on Linux with real PostgreSQL and Redis. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md) and [PDF_PLATFORM.md](PDF_PLATFORM.md).
 - **Next:** approve [STAGING_PLAN.md](STAGING_PLAN.md) and answer the three decisions at its end. The first
   step is the Docker files and their test in GitHub Actions, which needs no server and costs nothing.
 - **Pending:** a real Cloudflare R2 bucket, a test under heavy load, and the website's privacy text.
@@ -26,7 +28,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest tests/unit
 ```
 
-Expected on Windows: 12 pilot tests pass, and 340 unit tests pass with 2 skipped.
+Expected on Windows: 15 pilot tests pass, and 418 unit tests pass with 2 skipped.
 
 Git ignores local settings, so create them again where needed:
 

@@ -1,4 +1,6 @@
-// Rotate PDF through the backend. Used only by the private pilot; the page's own browser code is untouched.
+// PDF tools through the backend. Used only by the private pilots; each page's own browser code is untouched.
+// Everything here is shared: a new tool needs an entry in TOOL_WORDS, a flag in pilot-config.ts and a hand-over in
+// public/toolnest.js.
 // The access token lives in a private field: never put it in a URL, storage, a log or an error message.
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // The backend's MAX_UPLOAD_BYTES.
@@ -9,6 +11,23 @@ const UNREACHABLE = 'The processing server could not be reached.';
 const UNEXPECTED = 'The server gave an unexpected answer.';
 
 export type State = 'uploading' | 'queued' | 'processing' | 'downloading' | 'completed' | 'failed' | 'expired' | 'cancelled';
+
+/** What each tool says in its own words. The keys are the tools' names in the API. */
+const TOOL_WORDS = {
+  'rotate-pdf': {
+    note: 'Private pilot: when you click Rotate PDF, this file is uploaded to the local test server.',
+    processing: 'Rotating pages…',
+    downloading: 'Getting the rotated PDF…',
+    browser: 'Rotate in my browser instead',
+  },
+  'compress-pdf': {
+    note: 'Private pilot: when you click Compress PDF, this file is uploaded to the local test server. The Scanned PDF method always runs in your browser.',
+    processing: 'Compressing…',
+    downloading: 'Getting the compressed PDF…',
+    browser: 'Compress in my browser instead',
+  },
+};
+export type PilotTool = keyof typeof TOOL_WORDS;
 
 /** A failure with a message that is safe to show. */
 export class PilotError extends Error {
@@ -28,7 +47,10 @@ const JOB_ERRORS: Record<string, [message: string, retry: boolean]> = {
   password_protected: ['This PDF is password-protected.', false],
   too_many_pages: ['This PDF has too many pages for the server.', false],
   invalid_pages: ['The selected pages do not exist in this PDF.', false],
-  output_too_large: ['The rotated PDF is too large for the server.', false],
+  output_too_large: ['The finished PDF is too large for the server.', false],
+  signed_document: ['This PDF is digitally signed. Changing it would break the signature.', false],
+  // Another level may still work, so trying again makes sense.
+  not_smaller: ['No reduction: the server could not make this PDF smaller, so there is nothing to download. It is probably already optimized. You can try another level.', true],
   processing_timeout: ['Processing took too long.', true],
   temporary_failure: ['A temporary problem stopped the processing.', true],
   worker_lost: ['The processing was interrupted.', true],
@@ -44,8 +66,9 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
 
 /** One selected file and its temporary copy on the server. */
-export class RotateSession {
+export class PilotSession {
   #api: string;
+  #tool: PilotTool;
   #file: Blob;
   #fetch: typeof fetch;
   #wait: NonNullable<Options['wait']>;
@@ -54,8 +77,9 @@ export class RotateSession {
   #job: string | null = null;
   #abort: AbortController | null = null;
 
-  constructor(api: string, file: Blob, options: Options = {}) {
+  constructor(api: string, tool: PilotTool, file: Blob, options: Options = {}) {
     this.#api = api;
+    this.#tool = tool;
     this.#file = file;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#wait = options.wait ?? sleep;
@@ -64,8 +88,8 @@ export class RotateSession {
 
   get running(): boolean { return this.#abort !== null; }
 
-  /** Upload, rotate and download. A repeated call reuses an upload that is still on the server. */
-  async run(angle: number, pages: string, onState: (state: State) => void): Promise<Blob> {
+  /** Upload, process and download. A repeated call reuses an upload that is still on the server. */
+  async run(parameters: Json, onState: (state: State) => void): Promise<Blob> {
     if (this.#abort) throw new PilotError('This file is already being processed.');
     if (this.#file.size > MAX_UPLOAD_BYTES) throw new PilotError('This PDF is larger than the 25 MB the server accepts.');
     const abort = (this.#abort = new AbortController());
@@ -75,7 +99,7 @@ export class RotateSession {
         await this.#send(abort.signal);
       }
       onState('queued');
-      const job = await this.#create(angle, pages, abort.signal);
+      const job = await this.#create(parameters, abort.signal);
       await this.#finish(job, abort.signal, onState);
       onState('downloading');
       const result = await this.#download(job, abort.signal);
@@ -133,7 +157,7 @@ export class RotateSession {
     if (status === 413) return new PilotError('This PDF is larger than the server accepts.');
     if (status === 415) return new PilotError('The server did not recognise this file as a PDF.');
     if (status === 422 && !this.#upload) return new PilotError(DAMAGED);
-    if (status === 422) return new PilotError('The server did not accept these pages or this angle.', true);
+    if (status === 422) return new PilotError('The server did not accept these settings.', true);
     if (status === 429) return new PilotError(this.#upload
       ? 'There were too many requests, or this file still has unfinished jobs. Wait a minute, then try again.'
       : 'You have uploaded too many files in a short time. Wait a few minutes, then try again.', true);
@@ -152,11 +176,11 @@ export class RotateSession {
     this.#upload = { id, token };
   }
 
-  async #create(angle: number, pages: string, signal: AbortSignal): Promise<string> {
+  async #create(parameters: Json, signal: AbortSignal): Promise<string> {
     const response = await this.#request('/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file_id: this.#upload!.id, tool: 'rotate-pdf', parameters: { angle, pages } }),
+      body: JSON.stringify({ file_id: this.#upload!.id, tool: this.#tool, parameters }),
     }, 15_000, signal);
     // 200 means that the same job already exists, so trying again never creates a second one.
     if (response.status !== 202 && response.status !== 200) throw this.#refusal(response.status);
@@ -206,42 +230,43 @@ export class RotateSession {
 }
 
 /** What public/toolnest.js hands over once a PDF has been chosen. */
-export type RotatePage = {
+export type PilotPage = {
   file: File;
   button: HTMLButtonElement;
   change: HTMLButtonElement;
   out: HTMLElement;
-  /** The chosen pages as "1-3, 5". Throws a readable error if the text is not valid. */
-  pages: () => string;
-  angle: () => number;
-  /** Checks a finished PDF and returns the page's usual download link. */
+  /** The chosen settings, as the API expects them. Throws a readable error if they are not valid. */
+  parameters: () => Json;
+  /** Whether the chosen settings only work in the browser. */
+  browserOnly?: () => boolean;
+  /** Checks a finished PDF and returns the page's usual result, with its download link. */
   finish: (result: Blob) => Promise<string>;
-  /** The existing browser-side rotation. */
+  /** The page's existing browser-side processing. */
   local: () => Promise<void>;
 };
 
 const WORDS: Partial<Record<State, string>> = {
   uploading: 'Uploading your PDF…',
   queued: 'Uploaded. Waiting to start…',
-  processing: 'Rotating pages…',
-  downloading: 'Getting the rotated PDF…',
 };
 
 const element = (tag: string, className: string, text: string) => Object.assign(document.createElement(tag), { className, textContent: text });
 
-/** Make the page's Rotate button use the backend for this file. Returns a function that ends the session. */
-export function attach(api: string, page: RotatePage): () => void {
-  const session = new RotateSession(api, page.file);
+/** Make the page's main button use the backend for this file. Returns a function that ends the session. */
+export function attach(api: string, tool: PilotTool, page: PilotPage): () => void {
+  const session = new PilotSession(api, tool, page.file);
+  const { note, browser: browserLabel, ...toolWords } = TOOL_WORDS[tool];
+  const words: Partial<Record<State, string>> = { ...WORDS, ...toolWords };
   const { button, out } = page;
   const label = button.textContent;
   const cancel = element('button', '', 'Cancel') as HTMLButtonElement;
-  const browser = element('button', '', 'Rotate in my browser instead') as HTMLButtonElement;
+  const browser = element('button', '', browserLabel) as HTMLButtonElement;
   cancel.type = browser.type = 'button';
   cancel.hidden = browser.hidden = true;
   const tooLarge = page.file.size > MAX_UPLOAD_BYTES;
   const row = button.parentElement!;
   row.append(cancel, browser);
-  row.before(element('p', 'note', 'Private pilot: when you click Rotate PDF, this file is uploaded to the local test server.'));
+  row.before(element('p', 'note', note));
 
   const show = (state: string, className: string, text: string) => {
     out.dataset.state = state;
@@ -255,13 +280,23 @@ export function attach(api: string, page: RotatePage): () => void {
     if (on) browser.hidden = true;
   };
 
+  const runInBrowser = async () => {
+    session.discard();
+    browser.disabled = true;
+    delete out.dataset.state;
+    await page.local();
+    browser.disabled = false;
+    if (tooLarge) button.disabled = true;
+  };
+
   button.onclick = async () => {
     if (session.running) return;
-    let pages: string;
-    try { pages = page.pages(); } catch (error) { show('failed', 'er', (error as Error).message); return; }
+    if (page.browserOnly?.()) return runInBrowser();
+    let parameters: Json;
+    try { parameters = page.parameters(); } catch (error) { show('failed', 'er', (error as Error).message); return; }
     setBusy(true);
     try {
-      const result = await session.run(page.angle(), pages, (state) => show(state, 'note', WORDS[state] ?? ''));
+      const result = await session.run(parameters, (state) => show(state, 'note', words[state] ?? ''));
       out.innerHTML = await page.finish(result);
       out.dataset.state = 'completed';
     } catch (error) {
@@ -275,14 +310,7 @@ export function attach(api: string, page: RotatePage): () => void {
     setBusy(false);
   };
   cancel.onclick = () => session.discard();
-  browser.onclick = async () => {
-    session.discard();
-    browser.disabled = true;
-    delete out.dataset.state;
-    await page.local();
-    browser.disabled = false;
-    if (tooLarge) button.disabled = true;
-  };
+  browser.onclick = runInBrowser;
   page.change.addEventListener('click', () => session.discard());
 
   if (tooLarge) {

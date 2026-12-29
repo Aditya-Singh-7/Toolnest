@@ -5,7 +5,7 @@ import redis.exceptions
 import sqlalchemy.exc
 from fastapi.testclient import TestClient
 
-DIAGNOSTICS = ["/api/v1/health/database", "/api/v1/health/redis"]
+DIAGNOSTICS = [f"/api/v1/health/{name}" for name in ("database", "redis", "storage")]
 CLEANUP = "/api/v1/health/cleanup"
 
 

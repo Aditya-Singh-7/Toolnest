@@ -7,7 +7,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import Settings
-from app.storage.base import ObjectMissingError, StorageError, check_key
+from app.storage.base import ObjectMissingError, StorageError, check_key, new_key
 
 _MISSING = {"NoSuchKey", "NotFound", "404"}
 
@@ -23,7 +23,8 @@ def create_r2_client(settings: Settings) -> Any:
             signature_version="s3v4",
             connect_timeout=5,
             read_timeout=30,
-            retries={"mode": "standard", "max_attempts": 3},
+            # Including the first, so that all of them fit in UPLOAD_TIMEOUT_SECONDS.
+            retries={"mode": "standard", "total_max_attempts": 3},
             s3={"addressing_style": "path"},
             # Newer SDK versions add checksums that S3-compatible services may not accept.
             request_checksum_calculation="when_required",
@@ -44,11 +45,13 @@ class R2Storage:
             method = getattr(self._client, operation)
             return method(Bucket=self._bucket, Key=check_key(key), **options)
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in _MISSING:
+            code = str(exc.response.get("Error", {}).get("Code"))
+            if code in _MISSING:
                 raise ObjectMissingError("Object not found") from exc
-            raise StorageError(f"R2 {operation} failed") from exc
+            # The code, such as AccessDenied or NoSuchBucket, but never the message.
+            raise StorageError(f"R2 {operation} failed: {code[:40]}") from exc
         except BotoCoreError as exc:
-            raise StorageError(f"R2 {operation} failed") from exc
+            raise StorageError(f"R2 {operation} failed: {type(exc).__name__}") from exc
 
     def save(self, key: str, source: BinaryIO, content_type: str) -> None:
         # An upload becomes visible only once it is complete. No ACL: the bucket stays private.
@@ -69,3 +72,11 @@ class R2Storage:
         except ObjectMissingError:
             return False
         return True
+
+    def check(self) -> None:
+        # Asking for a missing object needs only the permissions the application has anyway, and
+        # unlike a HEAD request it tells a missing object from a missing bucket.
+        try:
+            self.open(new_key("txt")).close()
+        except ObjectMissingError:
+            pass

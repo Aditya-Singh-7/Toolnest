@@ -1,7 +1,7 @@
-// The private Rotate PDF pilot in a real Chrome, against running API, worker and cleanup processes.
+// The private Rotate PDF and Compress PDF pilots in a real Chrome, against running API, worker and cleanup processes.
 // Used by .github/workflows/backend-tests.yml; see "Tests" in backend/FRONTEND_INTEGRATION.md.
 // Run: npm run test:pilot:browser. Needs Node 22.18 or newer, Chrome, and these settings:
-//   PILOT_WEB      site started with `npm run dev` and the pilot on
+//   PILOT_WEB      site started with `npm run dev` and both pilots on
 //   PILOT_API      the API
 //   PILOT_STORAGE  the API's LOCAL_STORAGE_DIR. It must be empty: the test checks that it ends up empty
 //   PILOT_LOGS     directory with the *.log files of the API, worker and cleanup
@@ -33,15 +33,28 @@ async function until(what, check, seconds = 30) {
 }
 const storedFiles = async () => (await readdir(STORAGE, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile()).length;
 
-/** A PDF with four pages of different widths, so that their order can be checked. */
-function makePdf() {
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Count 4 /Kids [3 0 R 4 0 R 5 0 R 6 0 R] >>',
-    ...[300, 301, 302, 303].map((width) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 400] >>`)];
-  let text = '%PDF-1.7\n';
+/** A PDF with four pages of different widths, so that their order can be checked. A comment can make it larger. */
+function makePdf(padding = 0, widths = [300, 301, 302, 303]) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${widths.length} /Kids [${widths.map((_, i) => `${i + 3} 0 R`).join(' ')}] >>`,
+    ...widths.map((width) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 400] >>`)];
+  return assemble(objects, padding);
+}
+
+/** A PDF with one page that shows a photo. */
+function makePhotoPdf(jpeg, width, height) {
+  const content = 'q 400 0 0 300 0 0 cm /Photo Do Q';
+  return Buffer.from(assemble(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate 90 /Contents 4 0 R /Resources << /XObject << /Photo 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n${jpeg.toString('latin1')}\nendstream`]), 'latin1');
+}
+
+function assemble(objects, padding = 0) {
+  let text = `%PDF-1.7\n%${'x'.repeat(padding)}\n`;
   const offsets = objects.map((object, i) => { const at = text.length; text += `${i + 1} 0 obj\n${object}\nendobj\n`; return at; });
   const xref = text.length;
-  text += `xref\n0 7\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}`;
-  return `${text}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}`;
+  return `${text}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 
 let dir, chrome, socket, server, published;
@@ -100,9 +113,9 @@ const linkReady = () => until('download link', () => run(`!!document.querySelect
 const finished = () => run(`(async () => { const link = document.querySelector('#out a[download]'); const pdf = await PDFLib.PDFDocument.load(await (await fetch(link.href)).arrayBuffer()); return pdf.getPages().map((p) => p.getWidth() + ':' + p.getRotation().angle).join(' '); })()`);
 const choose = (selector, value) => run(`(() => { const e = document.querySelector('${selector}'); e.value = '${value}'; for (const type of ['input', 'change']) e.dispatchEvent(new Event(type, { bubbles: true })); })()`);
 
-async function open(site, file) {
-  await page('Page.navigate', { url: `${site}/rotate-pdf/` });
-  await until('page', () => run(`location.href.startsWith('${site}') && document.readyState === 'complete' && !!document.querySelector('#tool .drop')`), 90);
+async function open(site, file, tool = 'rotate-pdf') {
+  await page('Page.navigate', { url: `${site}/${tool}/` });
+  await until('page', () => run(`location.href.startsWith('${site}/${tool}/') && document.readyState === 'complete' && !!document.querySelector('#tool .drop')`), 90);
   requests.length = 0;
   const { root } = await page('DOM.getDocument');
   const { nodeId } = await page('DOM.querySelector', { nodeId: root.nodeId, selector: '#tool input[type=file]' });
@@ -117,6 +130,8 @@ before(async () => {
   await writeFile(path.join(dir, 'private-name.pdf'), pdf);
   // The browser's PDF library repairs this file; the server refuses it.
   await writeFile(path.join(dir, 'damaged.pdf'), pdf.replace(/startxref\n\d+/, 'startxref\n7'));
+
+  await writeFile(path.join(dir, 'large.pdf'), makePdf(25 * 1024 * 1024));
 
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
   server = createServer(async (request, response) => {
@@ -138,6 +153,10 @@ before(async () => {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   session = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   for (const domain of ['Page', 'Network', 'Runtime', 'DOM']) await page(`${domain}.enable`);
+  await writeFile(path.join(dir, 'compact.pdf'), makePdf(0, [300]));
+  // Noise is what a camera adds, and what makes photos large.
+  const photo = await run(`(() => { const c = document.createElement('canvas'); c.width = 1400; c.height = 1000; const x = c.getContext('2d'), d = x.createImageData(1400, 1000); for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 === 3 ? 255 : 90 + Math.random() * 80; x.putImageData(d, 0, 0); return c.toDataURL('image/jpeg', 0.95).split(',')[1]; })()`);
+  await writeFile(path.join(dir, 'photo.pdf'), makePhotoPdf(Buffer.from(photo, 'base64'), 1400, 1000));
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: path.join(dir, 'saved') });
   await until('the site', async () => (await fetch(`${WEB}/rotate-pdf/`)).ok, 90);
   await until('the API', async () => (await fetch(`${API}/api/v1/health`)).ok, 60);
@@ -208,10 +227,103 @@ test('a file the server refuses can still be rotated in the browser', async () =
   await until('cleanup removes its files', async () => (await storedFiles()) === 0);
 });
 
+test('an expired copy is reported, and trying again uploads the file again', async () => {
+  await open(WEB, 'private-name.pdf');
+  // Hold the status answers, and remove the job meanwhile: the API then answers as it does after expiry.
+  await page('Fetch.enable', { patterns: [{ urlPattern: `${API}/api/v1/jobs/*` }] });
+  await press('Rotate PDF');
+  await until('the job exists', () => calls().includes('GET /jobs/ID'));
+  const { url } = requests.findLast((r) => r.verb === 'GET' && r.url.startsWith(`${API}/api/v1/jobs/`));
+  const removed = await fetch(url, { method: 'DELETE', headers: { 'X-Access-Token': [...tokens].at(-1) } });
+  assert.equal(removed.status, 204);
+  await page('Fetch.disable');
+  await waitFor('expired');
+  assert.match(await message(), /has expired or was removed/);
+  await press('Rotate PDF');
+  await waitFor('completed');
+  assert.equal(await finished(), '300:90 301:90 302:90 303:90');
+  assert.equal(calls().filter((call) => call === 'POST /files/upload').length, 2);
+  await until('cleanup removes its files', async () => (await storedFiles()) === 0);
+});
+
+test('an unreachable server is reported, and trying again works', async () => {
+  await open(WEB, 'private-name.pdf');
+  await page('Network.setBlockedURLs', { urls: [`${API}/*`] });
+  await press('Rotate PDF');
+  await waitFor('failed');
+  assert.match(await message(), /could not be reached/);
+  assert.ok(await run(`[...document.querySelectorAll('#tool button')].some((b) => b.textContent === 'Rotate in my browser instead' && b.offsetParent)`));
+  await page('Network.setBlockedURLs', { urls: [] });
+  await press('Rotate PDF');
+  await waitFor('completed');
+  assert.equal(await finished(), '300:90 301:90 302:90 303:90');
+  await until('cleanup removes its files', async () => (await storedFiles()) === 0);
+});
+
+test('a file over 25 MiB is not uploaded but can be rotated in the browser', async () => {
+  await open(WEB, 'large.pdf');
+  await waitFor('failed');
+  assert.match(await message(), /larger than the 25 MB/);
+  assert.equal(await run(`document.querySelector('#go').disabled`), true);
+  await press('Rotate in my browser instead');
+  await linkReady();
+  assert.equal(await finished(), '300:90 301:90 302:90 303:90');
+  assert.deepEqual(calls(), [], 'the file must stay on this computer');
+});
+
+test('compress: upload, job, processing, download and cleanup', async () => {
+  await open(WEB, 'photo.pdf', 'compress-pdf');
+  assert.match(await run(`document.querySelector('#tool').innerText`), /Private pilot/);
+  assert.deepEqual(calls(), [], 'choosing a file must not upload it');
+  await run(`document.querySelector('#ql').selectedIndex = 1`);
+  await run(`(() => { const go = document.querySelector('#go'); go.click(); go.click(); })()`);
+  await waitFor('completed');
+  assert.match(await message(), /Original[\s\S]*Result[\s\S]*Smaller[\s\S]*Reduced by \d+%/);
+  assert.equal(await finished(), '400:90', 'size and orientation of the page');
+  const size = await run(`fetch(document.querySelector('#out a[download]').href).then((r) => r.blob()).then((b) => b.size)`);
+  assert.ok(size < (await readFile(path.join(dir, 'photo.pdf'))).length / 2, `${size} bytes`);
+  await until('the server copies are deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
+  assert.deepEqual(changes(), ['POST /files/upload', 'POST /jobs', 'GET /jobs/ID/download', 'DELETE /jobs/ID']);
+  await until('cleanup removes the upload and the result', async () => (await storedFiles()) === 0);
+});
+
+test('compress: no false success, and another level or the browser can be tried', async () => {
+  await open(WEB, 'compact.pdf', 'compress-pdf');
+  await press('Compress PDF');
+  await waitFor('failed');
+  assert.match(await message(), /No reduction/);
+  assert.equal(await run(`!!document.querySelector('#out a[download]')`), false);
+  assert.equal(await run(`document.querySelector('#go').disabled`), false);
+  const before = changes();
+  await press('Compress in my browser instead');
+  await until('the answer of the browser version', () => run(`!!document.querySelector('#out .stats')`));
+  assert.deepEqual(changes().filter((call) => call !== 'DELETE /jobs/ID'), before, 'the browser option must not upload');
+  await until('cleanup removes its files', async () => (await storedFiles()) === 0);
+});
+
+test('compress: the Scanned PDF method never contacts the server', async () => {
+  await open(WEB, 'photo.pdf', 'compress-pdf');
+  await choose('#md', 'ras');
+  await press('Compress PDF');
+  // It loads a library from the internet. Without a connection it ends with a message, which is fine here.
+  await until('an answer', () => run(`!document.querySelector('#go').disabled && !!document.querySelector('#out').innerText`), 60);
+  assert.deepEqual(calls(), []);
+});
+
+test('the published site compresses in the browser, without the pilot', async () => {
+  await open(published, 'photo.pdf', 'compress-pdf');
+  assert.doesNotMatch(await run(`document.querySelector('#tool').innerText`), /pilot/i);
+  await press('Compress PDF');
+  await linkReady();
+  assert.match(await message(), /Recompressed 1 image/);
+  assert.equal(await finished(), '400:90');
+  assert.deepEqual(requests.filter((r) => r.verb !== 'GET').concat(requests.filter((r) => r.url.startsWith(API))), []);
+});
+
 test('the published site rotates in the browser and never contains the pilot', async () => {
   await open(published, 'private-name.pdf');
   assert.doesNotMatch(await run(`document.querySelector('#tool').innerText`), /pilot/i);
-  assert.equal(await run('typeof window.toolnestRotatePilot'), 'undefined');
+  assert.equal(await run('typeof window.toolnestPdfPilot'), 'undefined');
   await choose('#rg', '2');
   await choose('#an', '180');
   await press('Rotate PDF');
@@ -227,12 +339,12 @@ test('the published site rotates in the browser and never contains the pilot', a
 });
 
 test('access tokens and file names do not leak', async () => {
-  assert.equal(tokens.size, 3, 'one token for each uploaded file');
+  assert.equal(tokens.size, 8, 'one token for each uploaded file');
   const logs = (await readdir(LOGS)).filter((name) => name.endsWith('.log'));
   assert.ok(logs.length >= 3, 'logs of the API, worker and cleanup');
   const text = (await Promise.all(logs.map((name) => readFile(path.join(LOGS, name), 'utf8')))).join('\n') + consoleLines.join('\n') + urls.join('\n');
   // Reported without the value, so that a failure does not print the token.
   for (const token of tokens) assert.ok(!text.includes(token), 'a token is in a log or URL');
-  assert.ok(!text.includes('private-name'), 'the file name is in a log or URL');
+  for (const name of ['private-name', 'photo.pdf', 'compact.pdf']) assert.ok(!text.includes(name), 'a file name is in a log or URL');
   assert.deepEqual(consoleLines.filter((line) => line.startsWith('EXCEPTION')), []);
 });

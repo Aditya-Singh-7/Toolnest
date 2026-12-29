@@ -19,7 +19,7 @@ from app.db.models import Job, StoredFile, utcnow
 from app.services import jobs
 from app.services.files import store_upload
 from app.storage.base import StorageError
-from tests.support import make_pdf, read_pages
+from tests.support import make_pdf, make_photo_pdf, read_pages
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +47,44 @@ def test_rotate_pdf_end_to_end(pipeline):
         stored = session.scalar(select(StoredFile).where(StoredFile.kind == "input"))
         with pipeline.storage.open(stored.storage_key) as content:
             assert content.read() == original, "the upload must not be modified"
+
+
+def test_compress_pdf_end_to_end(pipeline):
+    original = make_photo_pdf()
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(original, "compress-pdf", level="small")
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["error"]) == ("completed", None)
+    response = pipeline.download(job_id, headers)
+    assert response.headers["Content-Disposition"].startswith(
+        'attachment; filename="doc-compressed'
+    )
+    # The sizes in the answer are those of the real files.
+    assert job["input_size_bytes"] == len(original)
+    assert job["output_size_bytes"] == len(response.content) < len(original) / 2
+    assert read_pages(response.content) == read_pages(original) == [(400, 0), (300, 90)]
+
+
+def test_file_that_cannot_be_compressed_gives_no_result(pipeline):
+    with pipeline.worker():
+        job_id, headers = pipeline.submit(make_pdf(), "compress-pdf")
+        job = pipeline.wait(job_id, headers)
+    assert (job["status"], job["error"]["code"]) == ("failed", "not_smaller")
+    assert "could not be made smaller" in job["error"]["message"]
+    assert (job["input_size_bytes"], job["output_size_bytes"]) == (len(make_pdf()), None)
+    assert pipeline.download(job_id, headers).status_code == 409
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(Job.retry_count)) == 0
+        assert session.scalar(select(func.count()).select_from(StoredFile)) == 1
+
+
+def test_two_tools_can_use_one_upload(pipeline):
+    uploaded = pipeline.upload(make_photo_pdf()).json()["data"]
+    headers = {"X-Access-Token": uploaded["access_token"]}
+    for tool in ("rotate-pdf", "compress-pdf"):
+        job_id = pipeline.create(uploaded["file_id"], headers, tool).json()["data"]["job_id"]
+        pipeline.runner.run(job_id)
+        assert pipeline.status(job_id, headers)["status"] == "completed"
 
 
 @pytest.mark.parametrize(

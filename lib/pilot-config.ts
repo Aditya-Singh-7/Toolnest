@@ -1,15 +1,23 @@
-// The private Rotate PDF pilot (see backend/FRONTEND_INTEGRATION.md). Off unless every check below passes.
-type Env = { NODE_ENV?: string; NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT?: string; NEXT_PUBLIC_API_BASE_URL?: string };
+// The private backend pilots, one flag for each tool (see backend/FRONTEND_INTEGRATION.md). Off unless every check below passes.
+const FLAGS = {
+  'rotate-pdf': 'NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT',
+  'compress-pdf': 'NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT',
+} as const;
+type PilotTool = keyof typeof FLAGS;
+type Env = { NODE_ENV?: string; NEXT_PUBLIC_API_BASE_URL?: string } & { [name in (typeof FLAGS)[PilotTool]]?: string };
 
 const LOCAL = ['localhost', '127.0.0.1', '[::1]'];
 
+export const hasPilot = (slug: string): slug is PilotTool => Object.hasOwn(FLAGS, slug);
+
 /** The API origin to use, or null when the page must work in the browser only. */
-export function rotatePilotApi(env: Env, warn: (message: string) => void = console.warn): string | null {
+export function pilotApi(tool: PilotTool, env: Env, warn: (message: string) => void = console.warn): string | null {
   // Only `next dev` runs in development mode, so a published build can never contain the pilot.
   if (env.NODE_ENV !== 'development') return null;
-  const flag = (env.NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT || '').trim();
+  const name = FLAGS[tool];
+  const flag = (env[name] || '').trim();
   if (flag !== 'true') {
-    if (flag && flag !== 'false') warn('Rotate PDF pilot is off: NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT must be exactly "true" or "false".');
+    if (flag && flag !== 'false') warn(`Pilot for ${tool} is off: ${name} must be exactly "true" or "false".`);
     return null;
   }
   try {
@@ -17,6 +25,6 @@ export function rotatePilotApi(env: Env, warn: (message: string) => void = conso
     const originOnly = url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
     if (/^https?:$/.test(url.protocol) && LOCAL.includes(url.hostname) && originOnly) return url.origin;
   } catch { /* reported below */ }
-  warn('Rotate PDF pilot is off: NEXT_PUBLIC_API_BASE_URL must be a local address such as http://localhost:8000, without a path.');
+  warn(`Pilot for ${tool} is off: NEXT_PUBLIC_API_BASE_URL must be a local address such as http://localhost:8000, without a path.`);
   return null;
 }

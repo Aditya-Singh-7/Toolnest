@@ -26,13 +26,16 @@ class LocalStorage:
         # check_key allows only hexadecimal names, so the path cannot leave the root.
         return self._root / check_key(key)
 
+    def _prepare(self) -> None:
+        self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if shutil.disk_usage(self._root).free < self._min_free_bytes:
+            raise StorageFullError("Not enough free disk space")
+
     def save(self, key: str, source: BinaryIO, content_type: str) -> None:
         path = self._path(key)
         temporary = path.with_name(f"{uuid4().hex}.part")
         try:
-            self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if shutil.disk_usage(self._root).free < self._min_free_bytes:
-                raise StorageFullError("Not enough free disk space")
+            self._prepare()
             path.parent.mkdir(exist_ok=True, mode=0o700)
             try:
                 descriptor = os.open(
@@ -72,3 +75,9 @@ class LocalStorage:
 
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
+
+    def check(self) -> None:
+        try:
+            self._prepare()
+        except OSError as exc:
+            raise StorageError("Could not use the storage directory") from exc

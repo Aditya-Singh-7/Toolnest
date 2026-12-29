@@ -100,6 +100,22 @@ def test_r2_requires_every_credential(make_settings):
         make_settings(**R2 | {"r2_endpoint_url": "http://account.example"})
 
 
+@pytest.mark.parametrize("ending", ["/bucket", "/", "?x=1"])
+def test_r2_address_must_not_name_the_bucket(make_settings, ending):
+    with pytest.raises(ConfigurationError, match="must not contain a path"):
+        make_settings(**R2 | {"r2_endpoint_url": R2["r2_endpoint_url"] + ending})
+
+
+def test_forgotten_provider_is_noticed_in_production(make_settings):
+    forgotten = R2 | {"storage_provider": "local"}
+    assert make_settings(**forgotten).storage_provider == "local"
+    with pytest.raises(ConfigurationError, match="STORAGE_PROVIDER is not r2") as error:
+        make_settings(**forgotten, environment="production")
+    assert "sentinel" not in str(error.value)
+    make_settings(environment="production")
+    make_settings(**R2, environment="production")
+
+
 def test_storage_cannot_be_inside_the_website(make_settings):
     for path in ("../public/uploads", "../out", "../public"):
         for name in ("local_storage_dir", "work_dir"):

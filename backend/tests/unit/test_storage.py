@@ -7,6 +7,7 @@ from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
 from botocore.stub import ANY, Stubber
 
+from app.storage.__main__ import _refuses_strangers, run_checks
 from app.storage.base import ObjectMissingError, StorageError, new_key
 from app.storage.factory import create_storage
 from app.storage.local import LocalStorage
@@ -114,3 +115,27 @@ def test_r2_failures_do_not_reveal_details(r2, monkeypatch):
     monkeypatch.setattr(storage._client, "delete_object", offline)
     with pytest.raises(StorageError):
         storage.delete(key)
+
+
+def test_local_check(local, tmp_path):
+    local.check()
+    with pytest.raises(StorageError):
+        LocalStorage(tmp_path / "storage", min_free_bytes=2**62).check()
+    (tmp_path / "file").touch()
+    with pytest.raises(StorageError):
+        LocalStorage(tmp_path / "file").check()
+
+
+def test_check_command_with_local_storage(make_settings, tmp_path):
+    settings = make_settings(local_storage_dir=tmp_path / "storage", storage_min_free_bytes=0)
+    lines = []
+    assert run_checks(settings, create_storage(settings), lines.append)
+    steps = [f"ok    {name}" for name in ("connect", "save", "read", "delete")]
+    assert lines == [*steps, "Storage 'local' works."]
+    assert list((tmp_path / "storage").iterdir()) == []
+
+
+def test_check_command_notices_a_public_bucket(make_settings, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_, **__: io.BytesIO(b"readable"))
+    with pytest.raises(StorageError, match="without credentials"):
+        _refuses_strangers(make_settings(**R2), new_key("txt"))

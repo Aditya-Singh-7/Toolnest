@@ -32,6 +32,50 @@ def make_pdf(rotations: tuple[int, ...] = (0,), **save_options: object) -> bytes
     return buffer.getvalue()
 
 
+def make_photo(size: tuple[int, int] = (1600, 1200), mode: str = "RGB") -> bytes:
+    """A noisy JPEG of high quality, as large as a photo from a camera would be."""
+    from PIL import Image
+
+    channels = [Image.effect_noise(size, 30 + 10 * index) for index in range(len(mode))]
+    photo = Image.merge(mode, channels) if len(channels) > 1 else channels[0]
+    buffer = io.BytesIO()
+    photo.save(buffer, "JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def make_photo_pdf(photo: bytes | None = None, size=(1600, 1200), space="/DeviceRGB", **extra):
+    """A PDF with text and one photo on its first page, and an empty turned second page."""
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(400, 300))
+    image = pdf.make_stream(
+        photo if photo is not None else make_photo(size),
+        Type=pikepdf.Name.XObject,
+        Subtype=pikepdf.Name.Image,
+        Width=size[0],
+        Height=size[1],
+        ColorSpace=pikepdf.Name(space),
+        BitsPerComponent=8,
+        Filter=pikepdf.Name.DCTDecode,
+        **extra,
+    )
+    font = pikepdf.Dictionary(
+        Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica
+    )
+    page.Resources = pikepdf.Dictionary(
+        XObject=pikepdf.Dictionary(Photo=image), Font=pikepdf.Dictionary(F1=font)
+    )
+    page.Contents = pdf.make_stream(
+        b"q 400 0 0 300 0 0 cm /Photo Do Q BT /F1 12 Tf 20 20 Td (Selectable text) Tj ET"
+    )
+    pdf.add_blank_page(page_size=(300, 500)).rotate(90, relative=False)
+    pdf.docinfo["/Title"] = "My title"
+    with pdf.open_outline() as outline:
+        outline.root.append(pikepdf.OutlineItem("Chapter", 1))
+    buffer = io.BytesIO()
+    pdf.save(buffer)
+    return buffer.getvalue()
+
+
 def make_inflating_pdf(megabytes: int) -> bytes:
     """A small valid PDF with a compressed object stream that inflates to the given size.
 
@@ -96,19 +140,22 @@ class Pipeline:
         content = make_pdf() if content is None else content
         return self.client.post("/api/v1/files/upload", files={"file": (name, content, mime)})
 
-    def submit(self, content: bytes | None = None, **parameters: object) -> tuple[str, dict]:
-        """Upload a file and create a rotate job. Returns the job ID and access headers."""
+    def submit(
+        self, content: bytes | None = None, tool="rotate-pdf", **parameters: object
+    ) -> tuple[str, dict]:
+        """Upload a file and create a job. Returns the job ID and access headers."""
         uploaded = self.upload(content).json()["data"]
         headers = {"X-Access-Token": uploaded["access_token"]}
-        response = self.create(uploaded["file_id"], headers, **parameters)
+        response = self.create(uploaded["file_id"], headers, tool, **parameters)
         assert response.status_code == 202, response.text
         return response.json()["data"]["job_id"], headers
 
-    def create(self, file_id: str, headers: dict, **parameters: object):
+    def create(self, file_id: str, headers: dict, tool="rotate-pdf", **parameters: object):
+        defaults = {"angle": 90} if tool == "rotate-pdf" else {}
         body = {
             "file_id": file_id,
-            "tool": "rotate-pdf",
-            "parameters": {"angle": 90} | parameters,
+            "tool": tool,
+            "parameters": defaults | parameters,
         }
         return self.client.post("/api/v1/jobs", json=body, headers=headers)
 

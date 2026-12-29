@@ -45,6 +45,9 @@ class JobStatus(BaseModel):
     tool: str
     status: Literal["queued", "processing", "completed", "failed"]
     progress: int
+    input_size_bytes: int
+    # Known once the job has completed.
+    output_size_bytes: int | None
     created_at: datetime
     completed_at: datetime | None
     expires_at: datetime
@@ -62,6 +65,8 @@ def _describe(job: Job) -> SuccessResponse[JobStatus]:
             tool=job.tool,
             status=job.status,
             progress=job.progress,
+            input_size_bytes=job.input_file.size_bytes,
+            output_size_bytes=job.output_file.size_bytes if job.output_file else None,
             created_at=job.created_at,
             completed_at=job.completed_at,
             expires_at=job.expires_at,

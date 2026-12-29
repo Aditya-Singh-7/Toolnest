@@ -1,7 +1,8 @@
-# Rotate PDF pilot: connecting the website to the backend
+# PDF pilots: connecting the website to the backend
 
-A private pilot for local development. It is off by default, and **it is not production-secure**. With the
-pilot off, the Rotate PDF page works entirely in the browser, exactly as before.
+Private pilots of Rotate PDF and Compress PDF for local development. They are off by default, and **they are not
+production-secure**. With a pilot off, its page works entirely in the browser, exactly as before. Both use the same
+code; this page describes Rotate PDF and lists [what differs for Compress PDF](#compress-pdf).
 
 ## Turning it on and off
 
@@ -9,7 +10,8 @@ The pilot runs only if all of these are true:
 
 1. The site runs with `npm run dev`. A build made with `npm run build` never contains the pilot, whatever
    the settings say.
-2. `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT` is exactly `true`.
+2. The tool's own switch is exactly `true`: `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT` or
+   `NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT`.
 3. `NEXT_PUBLIC_API_BASE_URL` is a `localhost` or `127.0.0.1` address without a path.
 
 If a value is not valid, the pilot stays off and the terminal running `npm run dev` says why. There is no
@@ -33,11 +35,12 @@ switch on the page.
 
    ```text
    NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT=true
+   NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT=true
    NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
    ```
 
 4. In the repository root, run `npm install` once, then `npm run dev`.
-5. Open http://localhost:3000/rotate-pdf/ and choose a PDF. The page shows "Private pilot" when it is on.
+5. Open http://localhost:3000/rotate-pdf/ or http://localhost:3000/compress-pdf/ and choose a PDF. The page shows "Private pilot" when it is on.
    Use `localhost`, not `127.0.0.1`: the API accepts only the exact origin in `CORS_ORIGINS`.
 
 Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`.
@@ -46,11 +49,11 @@ Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`
 
 | File | Purpose |
 | --- | --- |
-| `lib/pilot-config.ts` | Checks the settings |
-| `lib/rotate-pilot.ts` | Requests, polling, messages and the added buttons |
-| `app/[slug]/rotate-pilot.tsx` | Loads the pilot on the Rotate PDF page, in development only |
+| `lib/pilot-config.ts` | Checks the settings, with one switch for each tool |
+| `lib/pdf-pilot.ts` | Requests, polling, messages and the added buttons, for every tool |
+| `app/[slug]/pdf-pilot.tsx` | Loads the pilot on a tool's page, in development only |
 | `app/[slug]/page.tsx` | Decides whether to load it |
-| `public/toolnest.js` | Two small additions that hand the chosen file to the pilot if it is loaded |
+| `public/toolnest.js` | Small additions that hand the chosen file to the pilot if it is loaded |
 | `scripts/test-pilot.mjs` | Automated tests without a browser |
 | `scripts/test-pilot-browser.mjs` | The complete workflow in Chrome, run by GitHub Actions |
 
@@ -78,6 +81,20 @@ Nothing is sent when a file is chosen. When the user clicks Rotate PDF:
   job. If no job exists yet, an upload cannot be deleted and expires after an hour.
 - After a refresh nothing resumes: the file has to be chosen again.
 - Polling stops after 3 minutes. Trying again continues with the same job.
+
+## Compress PDF
+
+The steps, buttons and failures are the same. The differences:
+
+- The body is `{"file_id": "...", "tool": "compress-pdf", "parameters": {"level": "balanced"}}`. The page's Level
+  menu gives `balanced`, `small` or `quality`.
+- When done, the page shows the original size, the new size and the percentage in its usual boxes. They are measured
+  from the two files.
+- If the server cannot make the file smaller, the page says "No reduction" and offers no download. The upload is
+  kept, so another level can be tried without uploading again.
+- The **Scanned PDF** method always runs in the browser, and nothing is uploaded.
+- A digitally signed PDF is refused, because compressing would break the signature. The browser version does not check
+  for this.
 
 ## When something fails
 
@@ -109,20 +126,23 @@ npm run test:pilot
 
 This needs Node 22.18 or newer, but no browser, server or installed packages.
 
-The job "Rotate PDF pilot in Chrome" in `.github/workflows/backend-tests.yml` runs on every push to
+The job "PDF pilots in Chrome" in `.github/workflows/backend-tests.yml` runs on every push to
 `backend-phase-2` and on pull requests. It starts PostgreSQL 17, Redis 7, the API, the worker, the cleanup
 process and the site, then runs `scripts/test-pilot-browser.mjs`:
 
 - upload, job, processing, download, saving the file, and removal of all server copies from disk;
 - cancelling, and browser processing of a file the server refuses;
-- a published build made with the flag set to `true`, which must not contain the pilot;
+- an expired copy and an unreachable server, each followed by a successful second try;
+- a file over 25 MiB, which must not be uploaded and still rotates in the browser;
+- compressing a photo, a file that cannot get smaller, and the Scanned PDF method, which must not upload;
+- a published build made with both flags set to `true`, which must not contain the pilot;
 - no access token or file name in logs or URLs.
 
 It uses local storage. **Cloudflare R2 is not part of it and has not been tested with a real bucket.**
 
 To run it yourself, start everything as described above with an empty storage directory, send the output of
 the three backend processes to `.log` files, set the variables listed at the top of the script, and run
-`npm run test:pilot:browser`.
+`npm run test:pilot:browser`. On Windows, set `CHROME_PATH` if Chrome is in `C:\Program Files (x86)`.
 
 On 2026-12-29 a wider set was run by hand in Chrome, with SQLite and a Redis imitation in place of
 PostgreSQL and Redis. It covered success, page selection, repeated clicks, invalid,

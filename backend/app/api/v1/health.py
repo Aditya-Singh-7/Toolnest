@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.api.deps import DatabaseDep, RedisDep, SettingsDep, require_health_token
+from app.api.deps import DatabaseDep, RedisDep, SettingsDep, StorageDep, require_health_token
 from app.core.errors import AppError
 from app.core.responses import ErrorResponse, SuccessResponse
 from app.services.heartbeat import seconds_since_cleanup
@@ -56,6 +56,12 @@ def database_health(database: DatabaseDep) -> SuccessResponse[DependencyStatus]:
 @router.get("/redis", **_diagnostic_options)
 def redis_health(redis: RedisDep) -> SuccessResponse[DependencyStatus]:
     return _measure(redis.ping)
+
+
+@router.get("/storage", **_diagnostic_options)
+def storage_health(storage: StorageDep) -> SuccessResponse[DependencyStatus]:
+    """Whether stored files can be reached: the disk, or the R2 bucket and its credentials."""
+    return _measure(storage.check)
 
 
 @router.get("/cleanup", **_diagnostic_options)

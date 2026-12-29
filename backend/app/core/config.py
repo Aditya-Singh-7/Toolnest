@@ -185,8 +185,17 @@ class Settings(BaseSettings):
             missing = [name.upper() for name in required if not _plain(getattr(self, name))]
             if missing:
                 raise ValueError(f"STORAGE_PROVIDER=r2 also requires {', '.join(missing)}")
-            if not str(self.r2_endpoint_url).startswith("https://"):
+            url = urlsplit(str(self.r2_endpoint_url))
+            if url.scheme != "https" or not url.hostname:
                 raise ValueError("R2_ENDPOINT_URL must start with https://")
+            if url.path or url.query or url.fragment or "@" in url.netloc:
+                raise ValueError("R2_ENDPOINT_URL must not contain a path, such as the bucket name")
+        elif self.is_production and any(
+            _plain(getattr(self, name))
+            for name in ("r2_endpoint_url", "r2_bucket", "r2_access_key_id", "r2_secret_access_key")
+        ):
+            # Otherwise a forgotten setting would put users' files on the server's own disk.
+            raise ValueError("R2 is configured, but STORAGE_PROVIDER is not r2")
         return self
 
     @model_validator(mode="after")

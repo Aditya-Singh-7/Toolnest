@@ -1,9 +1,9 @@
-// Tests of the private Rotate PDF pilot without a browser or a server. Needs Node 22.18 or newer.
+// Tests of the private backend pilots without a browser or a server. Needs Node 22.18 or newer.
 // Run: npm run test:pilot
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rotatePilotApi } from '../lib/pilot-config.ts';
-import { MAX_UPLOAD_BYTES, RotateSession } from '../lib/rotate-pilot.ts';
+import { hasPilot, pilotApi } from '../lib/pilot-config.ts';
+import { MAX_UPLOAD_BYTES, PilotSession } from '../lib/pdf-pilot.ts';
 
 const API = 'http://localhost:8000';
 const FILE_ID = '11111111-1111-4111-8111-111111111111';
@@ -16,7 +16,7 @@ const no = (status) => Response.json({ success: false, error: { code: 'x', messa
 const job = (status, code) => ok(200, { job_id: JOB_ID, status, progress: 0, error: code ? { code, message: 'SERVER-DETAIL' } : null });
 
 /** A session against a scripted server. Each step answers one or, as a list, several requests in turn. */
-function setup(steps = {}, size = 100) {
+function setup(steps = {}, size = 100, tool = 'rotate-pdf') {
   const script = {
     upload: () => ok(201, { file_id: FILE_ID, access_token: TOKEN }),
     create: () => ok(202, { job_id: JOB_ID }),
@@ -36,14 +36,14 @@ function setup(steps = {}, size = 100) {
     return (Array.isArray(step) ? (step.length > 1 ? step.shift() : step[0]) : step)(init);
   };
   const wait = async (ms) => { clock += ms; };
-  const session = new RotateSession(API, new Blob([new Uint8Array(size)]), { fetch, wait, now: () => clock });
-  return { session, calls, states, names: () => calls.map((c) => c.name), run: (angle = 90, pages = '1-3') => session.run(angle, pages, (s) => states.push(s)) };
+  const session = new PilotSession(API, tool, new Blob([new Uint8Array(size)]), { fetch, wait, now: () => clock });
+  return { session, calls, states, names: () => calls.map((c) => c.name), run: (parameters = { angle: 90, pages: '1-3' }) => session.run(parameters, (s) => states.push(s)) };
 }
 const offline = () => { throw new TypeError('network SERVER-DETAIL'); };
 
 test('the pilot is off unless every condition is met', () => {
   const on = { NODE_ENV: 'development', NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: 'true', NEXT_PUBLIC_API_BASE_URL: API };
-  const api = (change) => rotatePilotApi({ ...on, ...change }, () => {});
+  const api = (change) => pilotApi('rotate-pdf', { ...on, ...change }, () => {});
   assert.equal(api({}), API);
   assert.equal(api({ NEXT_PUBLIC_API_BASE_URL: 'http://127.0.0.1:9000/' }), 'http://127.0.0.1:9000');
   for (const NODE_ENV of ['production', 'test', undefined]) assert.equal(api({ NODE_ENV }), null);
@@ -53,9 +53,34 @@ test('the pilot is off unless every condition is met', () => {
   }
 });
 
+test('each tool has a switch of its own', () => {
+  const base = { NODE_ENV: 'development', NEXT_PUBLIC_API_BASE_URL: API };
+  const compressOnly = { ...base, NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT: 'true' };
+  assert.equal(pilotApi('compress-pdf', compressOnly), API);
+  assert.equal(pilotApi('rotate-pdf', compressOnly), null);
+  assert.equal(pilotApi('compress-pdf', { ...base, NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: 'true' }), null);
+  assert.equal(pilotApi('compress-pdf', { ...compressOnly, NODE_ENV: 'production' }), null);
+  assert.deepEqual(['rotate-pdf', 'compress-pdf', 'merge-pdf', 'constructor'].map(hasPilot), [true, true, false, false]);
+});
+
+test('the compressor uses the same steps with its own settings', async () => {
+  const t = setup({}, 100, 'compress-pdf');
+  await t.run({ level: 'small' });
+  assert.deepEqual(t.names(), ['upload', 'create', 'status', 'status', 'status', 'download', 'delete']);
+  assert.deepEqual(JSON.parse(t.calls[1].init.body), { file_id: FILE_ID, tool: 'compress-pdf', parameters: { level: 'small' } });
+});
+
+test('a file that cannot be made smaller keeps its upload for another level', async () => {
+  const t = setup({ status: [() => job('failed', 'not_smaller'), () => job('completed')] }, 100, 'compress-pdf');
+  await assert.rejects(t.run({ level: 'quality' }), { state: 'failed', retry: true, message: /^No reduction/ });
+  assert.ok(!t.names().includes('download'));
+  await t.run({ level: 'small' });
+  assert.equal(t.names().filter((n) => n === 'upload').length, 1);
+});
+
 test('uploads, polls, downloads and removes the server copies', async () => {
   const t = setup();
-  assert.equal(await (await t.run(270, '1-2, 5')).text(), '%PDF-1.7 rotated');
+  assert.equal(await (await t.run({ angle: 270, pages: '1-2, 5' })).text(), '%PDF-1.7 rotated');
   assert.deepEqual(t.states, ['uploading', 'queued', 'processing', 'downloading']);
   assert.deepEqual(t.names(), ['upload', 'create', 'status', 'status', 'status', 'download', 'delete']);
   assert.deepEqual(JSON.parse(t.calls[1].init.body), { file_id: FILE_ID, tool: 'rotate-pdf', parameters: { angle: 270, pages: '1-2, 5' } });
@@ -84,7 +109,7 @@ test('a file over 25 MiB is never uploaded, and one of exactly 25 MiB is', async
 test('refused requests give safe messages', async () => {
   for (const [step, status, state, retry, message] of [
     ['upload', 413, 'failed', false, /larger/], ['upload', 415, 'failed', false, /PDF/], ['upload', 503, 'failed', true, /busy/],
-    ['upload', 404, 'failed', true, /unexpected/], ['create', 422, 'failed', true, /pages/], ['upload', 422, 'failed', false, /damaged/], ['upload', 429, 'failed', true, /uploaded too many/], ['create', 429, 'failed', true, /unfinished/],
+    ['upload', 404, 'failed', true, /unexpected/], ['create', 422, 'failed', true, /settings/], ['upload', 422, 'failed', false, /damaged/], ['upload', 429, 'failed', true, /uploaded too many/], ['create', 429, 'failed', true, /unfinished/],
     ['create', 503, 'failed', true, /busy/], ['create', 404, 'expired', true, /expired/], ['create', 401, 'expired', true, /expired/],
     ['status', 404, 'expired', true, /expired/], ['download', 410, 'expired', true, /expired/], ['download', 409, 'failed', true, /unexpected/],
   ]) {
@@ -98,7 +123,7 @@ test('refused requests give safe messages', async () => {
 });
 
 test('failed jobs are explained and only temporary faults can be retried', async () => {
-  for (const [code, state, retry] of [['invalid_file', 'failed', false], ['password_protected', 'failed', false], ['processing_failed', 'failed', false], ['constructor', 'failed', false], ['temporary_failure', 'failed', true], ['processing_timeout', 'failed', true], ['expired', 'expired', true]]) {
+  for (const [code, state, retry] of [['invalid_file', 'failed', false], ['password_protected', 'failed', false], ['signed_document', 'failed', false], ['not_smaller', 'failed', true], ['processing_failed', 'failed', false], ['constructor', 'failed', false], ['temporary_failure', 'failed', true], ['processing_timeout', 'failed', true], ['expired', 'expired', true]]) {
     const t = setup({ status: () => job('failed', code) });
     await assert.rejects(t.run(), (error) => {
       assert.deepEqual([error.state, error.retry], [state, retry], code);

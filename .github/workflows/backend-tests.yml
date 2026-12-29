@@ -106,9 +106,9 @@ jobs:
           "${{ runner.temp }}/unit.xml" "${{ runner.temp }}/integration.xml"
           >> "$GITHUB_STEP_SUMMARY"
 
-  # The website's private Rotate PDF pilot in Chrome, with real services behind it. Nothing is deployed.
+  # The website's private PDF pilots in Chrome, with real services behind it. Nothing is deployed.
   pilot:
-    name: Rotate PDF pilot in Chrome
+    name: PDF pilots in Chrome
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -143,6 +143,7 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
       # On for this job only. The build below must leave the pilot out even so.
       NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: "true"
+      NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT: "true"
       NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
 
     steps:
@@ -187,7 +188,7 @@ jobs:
             curl -sS --fail -H "X-Health-Token: $HEALTH_TOKEN" "http://localhost:8000/api/v1/health/$service"; echo
           done
 
-      - name: Rotate PDFs in Chrome
+      - name: Rotate and compress PDFs in Chrome
         env:
           PILOT_WEB: http://localhost:3000
           PILOT_API: http://localhost:8000
