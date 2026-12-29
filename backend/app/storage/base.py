@@ -5,6 +5,9 @@ from typing import BinaryIO, Protocol
 from uuid import uuid4
 
 CHUNK_SIZE = 256 * 1024
+# An object can still arrive this long after its saving began, or seemed to fail. Its record must
+# not be cleaned up sooner: afterwards nothing would know about the object.
+SETTLE_SECONDS = 180
 _KEY = re.compile(r"[0-9a-f]{32}/[0-9a-f]{32}\.[a-z0-9]{1,8}")
 
 

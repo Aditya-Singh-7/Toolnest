@@ -18,8 +18,11 @@ from sqlalchemy.dialects.sqlite import DATETIME
 from app.core.config import BACKEND_DIR
 from app.db.session import Database
 from app.main import create_app
+from app.storage.factory import create_storage
+from app.storage.r2 import R2Storage
 from app.worker.queue import JobQueue
 from tests.conftest import HEALTH_TOKEN
+from tests.fake_s3 import run_fake_s3
 from tests.support import open_pipeline
 
 
@@ -115,6 +118,46 @@ def make_pipeline(make_settings, tmp_path):
 def pipeline(make_pipeline):
     with make_pipeline() as value:
         yield value
+
+
+@pytest.fixture
+def server():
+    with run_fake_s3() as value:
+        yield value
+
+
+@pytest.fixture
+def make_r2(make_settings, server, monkeypatch):
+    # So that boto3's own retries do not slow the tests down.
+    monkeypatch.setattr("botocore.endpoint.time.sleep", lambda _: None)
+    storages = []
+
+    from tests.unit.test_config import R2
+
+    def factory(**overrides: object) -> R2Storage:
+        # Set after validation, which insists on https.
+        settings = make_settings(**R2 | overrides).model_copy(
+            update={"r2_endpoint_url": server.url}
+        )
+        storages.append(create_storage(settings))
+        return storages[-1]
+
+    yield factory
+    for storage in storages:
+        storage._client.close()
+
+
+@pytest.fixture
+def r2(make_r2):
+    return make_r2()
+
+
+@pytest.fixture
+def cloud(make_pipeline, r2):
+    """The whole pipeline with its files in the fake service."""
+    with make_pipeline() as pipeline:
+        pipeline.storage = pipeline.app.state.storage = r2
+        yield pipeline
 
 
 def run_migration(connection, direction: str) -> None:

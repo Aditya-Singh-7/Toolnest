@@ -6,14 +6,14 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 
 from app.core.config import Settings
 from app.core.logging import describe_exception
 from app.db.models import Job, StoredFile, utcnow
 from app.db.session import Database
 from app.services import jobs
-from app.storage.base import Storage, StorageError
+from app.storage.base import Storage
 from app.worker.queue import JobQueue
 from app.worker.runner import WORK_PREFIX
 
@@ -33,12 +33,13 @@ class CleanupResult:
     jobs_expired: int = 0
     files_deleted: int = 0
     files_failed: int = 0
+    files_unreachable: int = 0
     records_purged: int = 0
     steps_failed: int = 0
 
     @property
     def succeeded(self) -> bool:
-        return not self.steps_failed and not self.files_failed
+        return not (self.steps_failed or self.files_failed or self.files_unreachable)
 
 
 class Cleaner:
@@ -58,6 +59,7 @@ class Cleaner:
             self._expire_waiting,
             self._requeue_waiting,
             self._delete_files,
+            self._report_unreachable,
             self._purge_records,
             self._remove_work_directories,
         ):
@@ -161,7 +163,8 @@ class Cleaner:
         for file_id, key in pending:
             try:
                 self._storage.delete(key)
-            except StorageError as exc:
+            except Exception as exc:
+                # Whatever it is, the other files must still go.
                 result.files_failed += 1
                 logger.error(
                     "Could not delete a file; it will be tried again",
@@ -171,7 +174,8 @@ class Cleaner:
             with self._database.transaction() as session:
                 session.execute(
                     update(StoredFile)
-                    .where(StoredFile.id == file_id)
+                    # Unless a slow worker has just saved the object after all.
+                    .where(StoredFile.id == file_id, StoredFile.deletion_status == "deleting")
                     .values(
                         deletion_status="deleted",
                         deleted_at=utcnow(),
@@ -181,6 +185,24 @@ class Cleaner:
                     )
                 )
             result.files_deleted += 1
+
+    def _report_unreachable(self, result: CleanupResult) -> None:
+        """Notice files that outlive their expiry because STORAGE_PROVIDER was changed."""
+        with self._database.transaction() as session:
+            result.files_unreachable = session.scalar(
+                select(func.count())
+                .select_from(StoredFile)
+                .where(
+                    StoredFile.deletion_status != "deleted",
+                    StoredFile.expires_at <= utcnow(),
+                    StoredFile.storage_provider != self._storage.provider,
+                )
+            )
+        if result.files_unreachable:
+            logger.error(
+                "Expired files are in storage that is no longer configured",
+                extra={"fields": {"files": result.files_unreachable}},
+            )
 
     def _purge_records(self, result: CleanupResult) -> None:
         cutoff = utcnow() - timedelta(seconds=self._settings.metadata_retention_seconds)

@@ -3,6 +3,7 @@
 import pytest
 
 from tests.pipeline_cases import *  # noqa: F403
+from tests.pipeline_cases import expire_files
 from tests.support import make_pdf
 
 UPLOAD = "/api/v1/files/upload"
@@ -50,6 +51,7 @@ def test_failed_save_leaves_no_usable_file(pipeline, monkeypatch, read_logs):
     response = pipeline.upload()
     assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_unavailable")
     assert "secret" not in response.text + str(read_logs())
+    expire_files(pipeline)
     assert pipeline.cleaner.run().files_deleted == 1
 
 

@@ -120,7 +120,8 @@ already installs Pillow, which is now pinned in `requirements.txt` because this 
 
 ## Cloudflare R2
 
-**Status: complete in code, tested only against a simulated service. It has never been used with a real bucket.**
+**Status:** `python -m app.storage` has passed with a real private bucket: connect, save, read, private, delete. Jobs,
+retention and cleanup have been tested only against a simulated service.
 
 ### Setting it up
 
@@ -162,6 +163,22 @@ already installs Pillow, which is now pinned in `requirements.txt` because this 
   In production the backend does not start if R2 settings are present but `STORAGE_PROVIDER` is not `r2`.
 - **Interrupted uploads:** the database record is written first, so cleanup finds a file even if R2 stored it but its
   answer was lost.
+- **Deletion:** the cleanup process does it, by the expiry in the database. It must run every minute.
+
+  | File | Deleted at the next cleanup after |
+  | --- | --- |
+  | Upload | 1 hour, or the end of an accepted job that is still using it |
+  | Result | 1 hour, but at most 2 hours after the upload |
+  | Of a cancelled job | the cancellation |
+  | Whose saving failed | 3 minutes, in case it still arrives |
+
+  Access ends exactly at the limit. The object can stay a few minutes longer: until the next run, until a result that is
+  being saved has settled (3 minutes), or until a job of a dead worker is given up (4 minutes).
+- **Failed deletion:** logged with the file's ID and tried again at every run, without holding up other files. The record
+  is kept until the object is gone, and `GET /api/v1/health/cleanup` reports the problem.
+- **The 1-day lifecycle rule is only a backup.** Nothing in the code relies on it or can see it. It covers what the
+  database does not know: objects left after the database was lost, or saved by a worker that was frozen past the limit and
+  then died.
 - **Interrupted downloads:** the job starts again; a partial file is never processed.
 - **Short outages:** each request is tried 3 times in total.
 - **Missing bucket or wrong key:** reported as a failure, never as a deleted file.

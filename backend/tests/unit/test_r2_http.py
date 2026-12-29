@@ -9,52 +9,12 @@ from app.db.models import Job, StoredFile, utcnow
 from app.services import jobs
 from app.storage.__main__ import run_checks
 from app.storage.base import ObjectMissingError, StorageError, new_key
-from app.storage.factory import create_storage
-from app.storage.r2 import R2Storage
-from tests.fake_s3 import run_fake_s3
+from tests.pipeline_cases import expire_files
 from tests.support import make_photo_pdf, read_pages
 from tests.unit.conftest import HEALTH_TOKEN
 from tests.unit.test_config import R2
 
 PDF = "application/pdf"
-
-
-@pytest.fixture
-def server():
-    with run_fake_s3() as value:
-        yield value
-
-
-@pytest.fixture
-def make_r2(make_settings, server, monkeypatch):
-    # So that boto3's own retries do not slow the tests down.
-    monkeypatch.setattr("botocore.endpoint.time.sleep", lambda _: None)
-    storages = []
-
-    def factory(**overrides: object) -> R2Storage:
-        # Set after validation, which insists on https.
-        settings = make_settings(**R2 | overrides).model_copy(
-            update={"r2_endpoint_url": server.url}
-        )
-        storages.append(create_storage(settings))
-        return storages[-1]
-
-    yield factory
-    for storage in storages:
-        storage._client.close()
-
-
-@pytest.fixture
-def r2(make_r2):
-    return make_r2()
-
-
-@pytest.fixture
-def cloud(make_pipeline, r2):
-    """The whole pipeline with its files in the fake service."""
-    with make_pipeline() as pipeline:
-        pipeline.storage = pipeline.app.state.storage = r2
-        yield pipeline
 
 
 def test_round_trip_is_signed_and_private(r2, server):
@@ -149,6 +109,8 @@ def test_upload_that_arrived_without_an_answer_is_deleted(cloud, server):
     server.trouble = ["lost"] * 3
     assert cloud.upload().status_code == 503
     assert len(server.objects) == 1, "the service has the file although the upload failed"
+    assert cloud.cleaner.run().files_deleted == 0, "it could still be arriving"
+    expire_files(cloud)
     assert cloud.cleaner.run().files_deleted == 1
     assert server.objects == {}
 

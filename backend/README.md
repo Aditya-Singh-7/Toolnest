@@ -161,7 +161,8 @@ one server where the API, worker and cleanup process share a disk.
    private. Details: [PDF_PLATFORM.md](PDF_PLATFORM.md#cloudflare-r2).
 
 Files belong to the provider that stored them. After switching, old files cannot be read or cleaned
-up until you switch back, so let them expire first.
+up, so let them expire first. Otherwise cleanup reports `files_unreachable` and counts as failed once they
+expire. Then switch back, run `python -m app.cleanup` once, and switch again.
 
 ## Running
 
@@ -180,7 +181,7 @@ finishes its current jobs first.
 
 Have monitoring call `GET /api/v1/health/cleanup`. It gives 503 `cleanup_overdue` if cleanup has not succeeded
 for `CLEANUP_MAX_AGE_SECONDS` (10 minutes): the process has stopped, a step fails, or a file cannot be
-deleted. Access to expired files ends on time even then, but the files stay on disk.
+deleted, also because it is in storage that is no longer configured. Access to expired files ends on time even then, but the files stay on disk.
 
 Production-style API command:
 
@@ -236,7 +237,7 @@ To compress instead, send `"tool": "compress-pdf"` with `{"level": "balanced"}`,
   checked in the isolated process, and the job fails with a reason.
 
 Access ends at the expiry time. The files themselves go at the next cleanup run, or once the last job
-using them has ended.
+using them has ended. A file whose saving failed is deleted 3 minutes later, in case it still arrives.
 
 ### Storage limit
 
@@ -381,7 +382,7 @@ PostgreSQL 17 and Redis 7. It runs on pushes to `backend-phase-2` and on pull re
 `main`. It uses throwaway credentials and no repository secrets, and sets `REQUIRE_INTEGRATION=1`, which
 makes a missing service a failure instead of a skip.
 
-R2 is tested with stubbed responses and, over real HTTP, against the small imitation in `tests/fake_s3.py`. A live test stays pending until there is a private test bucket
+R2 is tested with stubbed responses and, over real HTTP, against the small imitation in `tests/fake_s3.py`. An automated live test stays pending until there is a private test bucket
 with its own token. Those credentials must never be in the workflow file or available to pull requests
 from forks.
 
@@ -431,7 +432,7 @@ yet.
 
 ## Current limitations
 
-- Never run on a real Cloudflare R2 bucket.
+- With a real Cloudflare R2 bucket, only `python -m app.storage` has been run. Retention and cleanup there are simulated.
 - Uploads are anonymous. Rate limits slow down one visitor, not someone with many addresses.
 - Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
 - An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
@@ -458,7 +459,7 @@ As of 2026-12-29.
 - **Extract PDF Pages, Delete PDF Pages and the tests with large photos:** newer than that commit, and tested on Windows with
   SQLite and a Redis imitation. The Actions page shows the result of the latest commit.
 - **Simulated:** R2, with stubbed responses and a small imitation of the service.
-- **Pending:** Cloudflare R2 with a real bucket, and heavy load.
+- **Pending:** the whole workflow and cleanup with a real Cloudflare R2 bucket, and heavy load.
 - **Not suitable for public deployment yet:** the website's privacy text does not cover uploads.
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

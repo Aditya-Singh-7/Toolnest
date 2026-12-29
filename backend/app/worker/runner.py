@@ -3,10 +3,12 @@
 import logging
 import shutil
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import update
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.logging import describe_exception
@@ -16,7 +18,7 @@ from app.files.validation import FILE_TYPES, safe_name
 from app.services import jobs
 from app.services.failures import FAILURE_MESSAGES
 from app.services.quota import check_room
-from app.storage.base import CHUNK_SIZE, ObjectMissingError, Storage, new_key
+from app.storage.base import CHUNK_SIZE, SETTLE_SECONDS, ObjectMissingError, Storage, new_key
 from app.tools.base import ToolError
 from app.tools.registry import TOOLS
 from app.worker.queue import JobQueue
@@ -129,6 +131,8 @@ class JobRunner:
         file_type = FILE_TYPES[tool.output_type]
         name = safe_name(claimed.input_name, file_type.extension, tool.output_suffix)
         now = utcnow()
+        settled = now + timedelta(seconds=SETTLE_SECONDS)
+        expires_at = jobs.result_expiry(self._settings, claimed.uploaded_at, now)
         output = StoredFile(
             kind="output",
             original_filename=name,
@@ -139,23 +143,34 @@ class JobRunner:
             storage_provider=self._storage.provider,
             storage_key=new_key(file_type.extension),
             created_at=now,
-            expires_at=jobs.result_expiry(self._settings, claimed.uploaded_at, now),
+            # If the maximum lifetime ends while it is being saved, cleanup must wait for that.
+            expires_at=max(expires_at, settled),
         )
         # Recorded before it is saved, so cleanup can always find it.
         with self._database.transaction() as session:
             check_room(session, self._settings, self._storage.provider, output.size_bytes)
             session.add(output)
-        completed = False
+        saved = completed = False
         try:
             with target.open("rb") as content:
                 self._storage.save(output.storage_key, content, file_type.mime_type)
+            saved = True
             with self._database.transaction() as session:
-                completed = jobs.complete_job(session, claimed, output)
+                completed = jobs.complete_job(session, claimed, output.id, expires_at)
+                if completed:
+                    self._set_expiry(session, output.id, expires_at)
         finally:
             if not completed:
                 # Deleted meanwhile, taken over by a newer attempt, or not saved.
+                until = now if saved else utcnow() + timedelta(seconds=SETTLE_SECONDS)
                 with self._database.transaction() as session:
-                    session.execute(
-                        update(StoredFile).where(StoredFile.id == output.id).values(expires_at=now)
-                    )
+                    self._set_expiry(session, output.id, until)
         return completed
+
+    def _set_expiry(self, session: Session, file_id: UUID, expires_at: datetime) -> None:
+        session.execute(
+            update(StoredFile)
+            .where(StoredFile.id == file_id)
+            # Active again if saving took so long that cleanup has already been here.
+            .values(expires_at=expires_at, deletion_status="active", deleted_at=None)
+        )

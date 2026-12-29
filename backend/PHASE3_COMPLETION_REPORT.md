@@ -60,7 +60,7 @@ as it is. [PDF_PLATFORM.md](PDF_PLATFORM.md) describes the tools.
 
 ## Pending
 
-- **Cloudflare R2:** `python -m app.storage` with a real private bucket, then the whole workflow with
-  `STORAGE_PROVIDER=r2`.
+- **Cloudflare R2:** the whole workflow and cleanup with `STORAGE_PROVIDER=r2`. `python -m app.storage` has since passed
+  with a real private bucket.
 - Heavy load, and other browsers than Chrome.
 - Before any public use: the privacy text, and everything in [STAGING_PLAN.md](STAGING_PLAN.md).

@@ -12,7 +12,7 @@ from app.db.models import StoredFile, utcnow
 from app.files.validation import display_name, safe_name, validate_upload
 from app.services.access import new_token
 from app.services.quota import check_room
-from app.storage.base import Storage, StorageError, new_key
+from app.storage.base import SETTLE_SECONDS, Storage, StorageError, new_key
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,8 @@ def store_upload(
         storage.save(stored.storage_key, content, file_type.mime_type)
     except StorageError as exc:
         logger.error("Could not store an upload", extra={"fields": describe_exception(exc)})
-        stored.expires_at = now
+        # Nobody has the token, so the wait gives no access.
+        stored.expires_at = utcnow() + timedelta(seconds=SETTLE_SECONDS)
         session.commit()
         raise
     return stored, token

@@ -238,7 +238,9 @@ def set_progress(session: Session, claimed: ClaimedJob, progress: int) -> None:
     )
 
 
-def complete_job(session: Session, claimed: ClaimedJob, output: StoredFile) -> bool:
+def complete_job(
+    session: Session, claimed: ClaimedJob, output_id: UUID, expires_at: datetime
+) -> bool:
     """Record the result. The job stays available for as long as its output does."""
     return transition(
         session,
@@ -246,8 +248,8 @@ def complete_job(session: Session, claimed: ClaimedJob, output: StoredFile) -> b
         "processing",
         "completed",
         Job.retry_count == claimed.attempt,
-        output_file_id=output.id,
-        expires_at=output.expires_at,
+        output_file_id=output_id,
+        expires_at=expires_at,
         progress=100,
         completed_at=utcnow(),
     )

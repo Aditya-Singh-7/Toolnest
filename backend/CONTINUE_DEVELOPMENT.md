@@ -12,7 +12,7 @@ As of 2026-12-29. All work is on the branch `backend-phase-2`; `main` holds only
   Check the Actions page for the result on Linux.
 - **Next:** approve [STAGING_PLAN.md](STAGING_PLAN.md) and answer the three decisions at its end. The first
   step is the Docker files and their test in GitHub Actions, which needs no server and costs nothing.
-- **Pending:** a real Cloudflare R2 bucket, a test under heavy load, and the website's privacy text.
+- **Pending:** the whole workflow and cleanup with a real Cloudflare R2 bucket (only `python -m app.storage` has passed), a test under heavy load, and the website's privacy text.
 
 ## Setting up
 

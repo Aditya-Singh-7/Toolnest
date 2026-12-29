@@ -545,6 +545,27 @@ def test_result_finished_after_the_maximum_lifetime_is_not_offered(pipeline):
     assert pipeline.cleaner.run().files_deleted == 0
 
 
+@pytest.mark.parametrize("cleaned", [False, True], ids=["usual", "very-slow"])
+def test_maximum_lifetime_ends_while_a_result_is_saved(pipeline, monkeypatch, cleaned):
+    """Cleanup must not forget a file that arrives only after it has looked."""
+    job_id, headers = pipeline.submit()
+    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 1, remaining=-1)
+    real_save = pipeline.storage.save
+
+    def clean_then_save(*args):
+        if cleaned:
+            expire_files(pipeline)
+        assert pipeline.cleaner.run().files_deleted == cleaned
+        real_save(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline.storage, "save", clean_then_save)
+        pipeline.runner.run(job_id)
+    assert pipeline.download(job_id, headers).status_code == 404
+    assert pipeline.cleaner.run().files_deleted == 2
+    assert stored_files(pipeline) == []
+
+
 @pytest.mark.parametrize("running", [False, True], ids=["queued", "processing"])
 def test_upload_that_expires_during_a_job_is_kept_until_it_ends(pipeline, monkeypatch, running):
     file_id, headers = upload(pipeline)
