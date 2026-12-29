@@ -83,7 +83,7 @@ def attack(source, target, parameters, limits):
     thread.start()
     thread.join()
     outcome["thread"] = "succeeded" if threads else "blocked"
-    outcome["nice"] = os.nice(0)
+    outcome["nice"] = os.getpriority(os.PRIO_PROCESS, 0)
     target.write_text(json.dumps(outcome))
 
 child.TOOLS["hostile"] = Tool("hostile", ToolParameters, frozenset(), "pdf", "", attack)
@@ -120,7 +120,7 @@ def test_hostile_tool_cannot_escape(make_settings, monkeypatch, tmp_path, job, p
             make_settings(environment=environment), "hostile", {}, job / "input", job / "output"
         )
     outcome = json.loads((job / "output").read_text())
-    assert outcome.pop("nice") == 10 + os.nice(0)
+    assert outcome.pop("nice") == 10 + os.getpriority(os.PRIO_PROCESS, 0)
     assert outcome.pop("thread") == "succeeded"
     assert len(outcome) == 24
     assert set(outcome.values()) == {"blocked" if protected else "succeeded"}, outcome
