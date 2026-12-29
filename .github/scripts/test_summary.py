@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main(paths: list[str]) -> None:
     lines = [
-        "## Backend tests",
+        "## Test results",
         "",
         "| Suite | Passed | Failed | Skipped | Time |",
         "| --- | --- | --- | --- | --- |",

@@ -97,3 +97,115 @@ jobs:
           python ../.github/scripts/test_summary.py
           "${{ runner.temp }}/unit.xml" "${{ runner.temp }}/integration.xml"
           >> "$GITHUB_STEP_SUMMARY"
+
+  # The website's private Rotate PDF pilot in Chrome, with real services behind it. Nothing is deployed.
+  pilot:
+    name: Rotate PDF pilot in Chrome
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: toolnest_test
+          POSTGRES_PASSWORD: toolnest_test
+          POSTGRES_DB: toolnest_test
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U toolnest_test -d toolnest_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+
+    env:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://toolnest_test:toolnest_test@127.0.0.1:5432/toolnest_test
+      REDIS_URL: redis://127.0.0.1:6379/0
+      HEALTH_TOKEN: ci-only-placeholder-not-a-real-token
+      CORS_ORIGINS: http://localhost:3000
+      STORAGE_PROVIDER: local
+      LOCAL_STORAGE_DIR: /tmp/pilot/storage
+      WORK_DIR: /tmp/pilot/work
+      PYTHONUNBUFFERED: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # On for this job only. The build below must leave the pilot out even so.
+      NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: "true"
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt
+          npm ci
+
+      - name: Pilot tests without a browser
+        run: npm run test:pilot
+
+      - name: Build the published site
+        run: npm run build
+
+      - name: Start the API, worker, cleanup and site
+        run: |
+          mkdir -p /tmp/pilot/logs
+          cd backend
+          python -m alembic upgrade head
+          python -m uvicorn app.main:create_app --factory --port 8000 > /tmp/pilot/logs/api.log 2>&1 &
+          python -m app.worker > /tmp/pilot/logs/worker.log 2>&1 &
+          python -m app.cleanup --interval 2 > /tmp/pilot/logs/cleanup.log 2>&1 &
+          cd ..
+          npm run dev > /tmp/pilot/logs/site.log 2>&1 &
+          curl -sS -o /dev/null --fail --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8000/api/v1/health
+          for service in database redis; do
+            curl -sS --fail -H "X-Health-Token: $HEALTH_TOKEN" "http://localhost:8000/api/v1/health/$service"; echo
+          done
+
+      - name: Rotate PDFs in Chrome
+        env:
+          PILOT_WEB: http://localhost:3000
+          PILOT_API: http://localhost:8000
+          PILOT_STORAGE: /tmp/pilot/storage
+          PILOT_LOGS: /tmp/pilot/logs
+          PILOT_OUT: ${{ github.workspace }}/out
+        run: >-
+          node --test
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=junit --test-reporter-destination=${{ runner.temp }}/pilot-chrome.xml
+          scripts/test-pilot-browser.mjs
+
+      - name: Check the records in PostgreSQL
+        env:
+          PGPASSWORD: toolnest_test
+        run: |
+          psql() { command psql -h 127.0.0.1 -U toolnest_test -d toolnest_test -v ON_ERROR_STOP=1 "$@"; }
+          psql -c "select status, error_code, deleted_at is not null as deleted, count(*) from jobs group by 1, 2, 3"
+          psql -c "select kind, deletion_status, count(*) from files group by 1, 2"
+          test "$(psql -Atc "select count(*) from jobs where status = 'completed'")" -ge 1
+          test "$(psql -Atc "select count(*) from files where deletion_status <> 'deleted'")" -eq 0
+
+      - name: Show logs
+        if: failure()
+        run: tail -n 60 /tmp/pilot/logs/*.log
+
+      - name: Test summary
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/test_summary.py "${{ runner.temp }}/pilot-chrome.xml" >> "$GITHUB_STEP_SUMMARY"

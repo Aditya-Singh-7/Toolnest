@@ -2,7 +2,8 @@
 
 The file-processing backend for ToolNest: an API, a background worker and a cleanup process. It is a
 separate application from the Next.js site in the repository root. The site stays a static export,
-processes files in the browser, and does not use this backend yet.
+processes files in the browser, and does not use this backend. A private pilot, off by default, connects
+the Rotate PDF page to it in local development: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 
 One tool is available: `rotate-pdf`. See [verification status](#verification-status) before relying
 on this. It is not ready for public deployment.
@@ -368,15 +369,15 @@ yet.
 
 As of 2026-12-29.
 
-- **Verified on real services:** [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52489437602) passed at commit `12a42ab` on Ubuntu with Python
-  3.12, PostgreSQL 17 and Redis 7: 178 unit tests, 32 integration tests, and migrations applied, undone
-  and applied again.
-- **Tested locally only:** the changes made since that commit, which are the job limit per file, the
-  maximum lifetime and the check for content lost to the memory limit. All 189 unit tests pass on
-  Windows with Python 3.14.
+- **Verified on real services:** [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52493347664) passed at commit `5b1a252` on Ubuntu with Python
+  3.12, PostgreSQL 17 and Redis 7: 189 unit tests, 44 integration tests, and migrations applied, undone
+  and applied again. This includes the job limit per file, the maximum lifetime, and the Linux memory and
+  CPU limits.
+- **Private Rotate PDF pilot:** the job "Rotate PDF pilot in Chrome" tests the complete workflow with real
+  PostgreSQL and Redis on every push. Its result is on the repository's Actions page. More failure cases were
+  tested locally, with SQLite and a Redis imitation.
 - **Simulated:** R2, with stubbed responses.
-- **Pending:** the 44 integration tests of the current version in GitHub Actions, including the first test
-  of the Linux memory and CPU limits; a real R2 bucket; heavy load.
+- **Pending:** Cloudflare R2 with a real bucket, and heavy load.
 - **Not suitable for public deployment yet:** there is no rate limit per client, the worker is not
   isolated from the server's files and network, and the website's privacy text does not cover uploads.
 

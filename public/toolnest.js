@@ -298,6 +298,7 @@ function pdfShell(t,o){
    z.innerHTML=`<div class="sm"><div>${bx(1,'Upload PDF',`<div class="file"><span class="n">${esc(f.name)}</span><small>${n} page${n>1?'s':''} · ${sz(f.size)}</small></div><div class="row"><button id="rs">Change file</button></div>`)}${bx(2,o.s2,o.opts(n),' id="s2"')}${bx(3,'Download',`<div class="row"><button class="pri" id="go" data-t="${o.btn}">${o.btn}</button></div><div id="out"></div>`)}</div><div>${bx(0,'',`<div class="pvh"><span>${o.pv}</span>${o.zm?zmB:''}</div><div id="pvb" class="pvb"><p class="note">Loading preview…</p></div>`)}</div></div>`;
    $('#rs').onclick=pick;const pv=$('#pvb');if(o.zm)zoom(pv.parentNode,pv);
    const go=$('#go');go.onclick=async()=>{busy(go,1);cleanup();try{$('#out').innerHTML=await o.go(await load(f),n,id=>$('#'+id))}catch(e){$('#out').innerHTML=`<p class="er">${esc(e.message)}</p>`}busy(go,0)};
+   if(o.pilot)o.pilot(f,n,go);
    let d=null;try{d=await openDoc(await buf(f))}catch(e){}
    if(!d)pv.innerHTML='<p class="note">Page previews could not load (the PDF reader library needs an internet connection). The tool still works.</p>';
    else{try{o.init({n,d,pv,f})}catch(e){pv.innerHTML='<p class="er">Preview failed: '+esc(e.message)+'</p>'}}
@@ -343,6 +344,8 @@ const PDFT={
   go:one('trimmed.pdf',(d,n,g)=>{const x=new Set(pgs(g('rg').value,n)),k=[...Array(n).keys()].filter(i=>!x.has(i));if(!k.length)throw new Error('You cannot delete every page.');return sub(d,k)})}),
 'rotate-pdf':t=>pdfShell(t,{how:['Add a PDF.','Choose pages and an angle; the previews rotate with your choice.','Download the rotated PDF.'],faq:['Is rotation clockwise?','Yes.'],pv:'Rotation preview',zm:1,s2:'Choose pages and angle',btn:'Rotate PDF',
   opts:n=>rgI(n)+'<label>Angle<select id="an"><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270°</option></select></label>',init:c=>selInit(c,'rotate'),
+  /* private development pilot: this global never exists on the published site (backend/FRONTEND_INTEGRATION.md) */
+  pilot:(f,n,go)=>window.toolnestRotatePilot&&window.toolnestRotatePilot({file:f,button:go,change:$('#rs'),out:$('#out'),pages:()=>runs(pgs($('#rg').value,n)),angle:()=>+$('#an').value,finish:async b=>{cleanup();return `<p class="ok">Done: ${n} pages.</p>${mk(await pdfBlob(await buf(b),n),'rotated.pdf')}`},local:go.onclick}),
   go:one('rotated.pdf',(d,n,g)=>{pgs(g('rg').value,n).forEach(i=>{const p=d.getPage(i);p.setRotation(PDFLib.degrees((p.getRotation().angle+ +g('an').value)%360))});return d})}),
 'add-page-numbers':t=>pdfShell(t,{how:['Add a PDF.','Choose position, size, start and format.','Download the numbered PDF.'],faq:['Which font is used?','Helvetica.'],pv:'Page preview',s2:'Choose numbering style',btn:'Add numbers',
   opts:n=>`<label>Position<select id="np"><option value="bottom-center">Bottom center</option><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="top-center">Top center</option><option value="top-right">Top right</option></select></label><label>Font size<input id="ns" type="number" value="12" min="6" max="48"></label><label>Start at<input id="nst" type="number" value="1" min="0"></label><label>Format<select id="nf"><option value="1">1</option><option value="p">Page 1</option><option value="o">Page 1 of N</option></select></label>`,

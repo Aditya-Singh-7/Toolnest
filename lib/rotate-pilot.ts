@@ -1,0 +1,290 @@
+// Rotate PDF through the backend. Used only by the private pilot; the page's own browser code is untouched.
+// The access token lives in a private field: never put it in a URL, storage, a log or an error message.
+
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // The backend's MAX_UPLOAD_BYTES.
+const WAIT_LIMIT_MS = 3 * 60_000;
+const SLOW = 'The server is taking longer than expected. You can try again; your file will not be uploaded twice.';
+const UNREACHABLE = 'The processing server could not be reached.';
+const UNEXPECTED = 'The server gave an unexpected answer.';
+
+export type State = 'uploading' | 'queued' | 'processing' | 'downloading' | 'completed' | 'failed' | 'expired' | 'cancelled';
+
+/** A failure with a message that is safe to show. */
+export class PilotError extends Error {
+  readonly state: 'failed' | 'expired' | 'cancelled';
+  readonly retry: boolean;
+  constructor(message: string, retry = false, state: 'failed' | 'expired' | 'cancelled' = 'failed') {
+    super(message);
+    this.state = state;
+    this.retry = retry;
+  }
+}
+const expired = () => new PilotError('The uploaded copy has expired or was removed. Trying again will upload your file again.', true, 'expired');
+
+// Job error codes from backend/app/services/failures.py, in the words used on this page.
+const JOB_ERRORS: Record<string, [message: string, retry: boolean]> = {
+  invalid_file: ['The server could not read this PDF. It may be damaged.', false],
+  password_protected: ['This PDF is password-protected.', false],
+  too_many_pages: ['This PDF has too many pages for the server.', false],
+  invalid_pages: ['The selected pages do not exist in this PDF.', false],
+  output_too_large: ['The rotated PDF is too large for the server.', false],
+  processing_timeout: ['Processing took too long.', true],
+  temporary_failure: ['A temporary problem stopped the processing.', true],
+  worker_lost: ['The processing was interrupted.', true],
+};
+
+type Options = { fetch?: typeof fetch; wait?: (ms: number, signal: AbortSignal) => Promise<void>; now?: () => number };
+type Json = Record<string, unknown>;
+
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+});
+const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
+
+/** One selected file and its temporary copy on the server. */
+export class RotateSession {
+  #api: string;
+  #file: Blob;
+  #fetch: typeof fetch;
+  #wait: NonNullable<Options['wait']>;
+  #now: () => number;
+  #upload: { id: string; token: string } | null = null;
+  #job: string | null = null;
+  #abort: AbortController | null = null;
+
+  constructor(api: string, file: Blob, options: Options = {}) {
+    this.#api = api;
+    this.#file = file;
+    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#wait = options.wait ?? sleep;
+    this.#now = options.now ?? Date.now;
+  }
+
+  get running(): boolean { return this.#abort !== null; }
+
+  /** Upload, rotate and download. A repeated call reuses an upload that is still on the server. */
+  async run(angle: number, pages: string, onState: (state: State) => void): Promise<Blob> {
+    if (this.#abort) throw new PilotError('This file is already being processed.');
+    if (this.#file.size > MAX_UPLOAD_BYTES) throw new PilotError('This PDF is larger than the 25 MB the server accepts.');
+    const abort = (this.#abort = new AbortController());
+    try {
+      if (!this.#upload) {
+        onState('uploading');
+        await this.#send(abort.signal);
+      }
+      onState('queued');
+      const job = await this.#create(angle, pages, abort.signal);
+      await this.#finish(job, abort.signal, onState);
+      onState('downloading');
+      const result = await this.#download(job, abort.signal);
+      abort.signal.throwIfAborted();
+      this.discard(); // The server's copies are no longer needed.
+      return result;
+    } catch (error) {
+      if (abort.signal.aborted) throw new PilotError('Cancelled.', true, 'cancelled');
+      if (error instanceof PilotError) {
+        if (error.state === 'expired') this.#forget();
+        else if (!error.retry) this.discard();
+        throw error;
+      }
+      throw new PilotError(UNEXPECTED, true);
+    } finally {
+      if (this.#abort === abort) this.#abort = null;
+    }
+  }
+
+  /** Stop, and ask the server to delete its copies. Without a job there is nothing to ask for: they expire. */
+  discard(): void {
+    this.#abort?.abort();
+    if (this.#job && this.#upload) {
+      this.#request(`/jobs/${this.#job}`, { method: 'DELETE', keepalive: true }, 15_000).catch(() => {});
+      this.#forget();
+    }
+  }
+
+  #forget() { this.#upload = this.#job = null; }
+
+  async #request(path: string, init: RequestInit, timeout: number, signal?: AbortSignal): Promise<Response> {
+    signal?.throwIfAborted();
+    const headers = new Headers(init.headers);
+    if (this.#upload) headers.set('X-Access-Token', this.#upload.token);
+    const limit = AbortSignal.timeout(timeout);
+    try {
+      return await this.#fetch(`${this.#api}/api/v1${path}`, {
+        ...init, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+        signal: signal ? AbortSignal.any([signal, limit]) : limit,
+      });
+    } catch {
+      throw new PilotError(UNREACHABLE, true);
+    }
+  }
+
+  async #data(response: Response): Promise<Json> {
+    const body = await response.json().catch(() => null);
+    if (!body?.success || typeof body.data !== 'object' || !body.data) throw new PilotError(UNEXPECTED, true);
+    return body.data;
+  }
+
+  /** Server text is never shown: only the status decides the message. */
+  #refusal(status: number): PilotError {
+    if (this.#upload && (status === 401 || status === 404 || status === 410)) return expired();
+    if (status === 413) return new PilotError('This PDF is larger than the server accepts.');
+    if (status === 415) return new PilotError('The server did not recognise this file as a PDF.');
+    if (status === 422) return new PilotError('The server did not accept these pages or this angle.', true);
+    if (status === 429) return new PilotError('This file still has unfinished jobs. Wait a moment, then try again.', true);
+    if (status >= 500) return new PilotError('The processing server is busy or unavailable.', true);
+    return new PilotError(UNEXPECTED, true);
+  }
+
+  async #send(signal: AbortSignal) {
+    const form = new FormData();
+    // The real name is not needed on the server, so it is not sent.
+    form.append('file', new Blob([this.#file], { type: 'application/pdf' }), 'document.pdf');
+    const response = await this.#request('/files/upload', { method: 'POST', body: form }, 120_000, signal);
+    if (response.status !== 201) throw this.#refusal(response.status);
+    const { file_id: id, access_token: token } = await this.#data(response);
+    if (!isId(id) || typeof token !== 'string' || !token) throw new PilotError(UNEXPECTED, true);
+    this.#upload = { id, token };
+  }
+
+  async #create(angle: number, pages: string, signal: AbortSignal): Promise<string> {
+    const response = await this.#request('/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_id: this.#upload!.id, tool: 'rotate-pdf', parameters: { angle, pages } }),
+    }, 15_000, signal);
+    // 200 means that the same job already exists, so trying again never creates a second one.
+    if (response.status !== 202 && response.status !== 200) throw this.#refusal(response.status);
+    const { job_id: id } = await this.#data(response);
+    if (!isId(id)) throw new PilotError(UNEXPECTED, true);
+    return (this.#job = id);
+  }
+
+  async #finish(job: string, signal: AbortSignal, onState: (state: State) => void) {
+    const start = this.#now();
+    let shown = 'queued';
+    for (let misses = 0; ;) {
+      await this.#wait(this.#now() - start < 10_000 ? 1000 : 3000, signal);
+      if (this.#now() - start > WAIT_LIMIT_MS) throw new PilotError(SLOW, true);
+      let status: unknown, error: Json | null;
+      try {
+        const response = await this.#request(`/jobs/${job}`, {}, 15_000, signal);
+        if (response.status !== 200) throw this.#refusal(response.status);
+        const data = await this.#data(response);
+        status = data.status;
+        error = data.error as Json | null;
+        misses = 0;
+      } catch (reason) {
+        // A short interruption does not end a job that is running on the server.
+        if (signal.aborted || !(reason instanceof PilotError) || reason.state === 'expired' || ++misses >= 4) throw reason;
+        continue;
+      }
+      if (status === 'completed') return;
+      if (status === 'failed') {
+        if (error?.code === 'expired' || error?.code === 'deleted' || error?.code === 'input_missing') throw expired();
+        const code = String(error?.code);
+        const [message, retry] = Object.hasOwn(JOB_ERRORS, code) ? JOB_ERRORS[code] : ['The server could not process this PDF.', false];
+        throw new PilotError(message, retry);
+      }
+      if (status !== 'queued' && status !== 'processing') throw new PilotError(UNEXPECTED, true);
+      if (status !== shown) onState((shown = status) as State);
+    }
+  }
+
+  async #download(job: string, signal: AbortSignal): Promise<Blob> {
+    const response = await this.#request(`/jobs/${job}/download`, {}, 300_000, signal);
+    if (response.status !== 200) throw this.#refusal(response.status);
+    const result = await response.blob().catch(() => { throw new PilotError('The download was interrupted.', true); });
+    if ((await result.slice(0, 5).text()) !== '%PDF-') throw new PilotError(UNEXPECTED, true);
+    return result;
+  }
+}
+
+/** What public/toolnest.js hands over once a PDF has been chosen. */
+export type RotatePage = {
+  file: File;
+  button: HTMLButtonElement;
+  change: HTMLButtonElement;
+  out: HTMLElement;
+  /** The chosen pages as "1-3, 5". Throws a readable error if the text is not valid. */
+  pages: () => string;
+  angle: () => number;
+  /** Checks a finished PDF and returns the page's usual download link. */
+  finish: (result: Blob) => Promise<string>;
+  /** The existing browser-side rotation. */
+  local: () => Promise<void>;
+};
+
+const WORDS: Partial<Record<State, string>> = {
+  uploading: 'Uploading your PDF…',
+  queued: 'Uploaded. Waiting to start…',
+  processing: 'Rotating pages…',
+  downloading: 'Getting the rotated PDF…',
+};
+
+const element = (tag: string, className: string, text: string) => Object.assign(document.createElement(tag), { className, textContent: text });
+
+/** Make the page's Rotate button use the backend for this file. Returns a function that ends the session. */
+export function attach(api: string, page: RotatePage): () => void {
+  const session = new RotateSession(api, page.file);
+  const { button, out } = page;
+  const label = button.textContent;
+  const cancel = element('button', '', 'Cancel') as HTMLButtonElement;
+  const browser = element('button', '', 'Rotate in my browser instead') as HTMLButtonElement;
+  cancel.type = browser.type = 'button';
+  cancel.hidden = browser.hidden = true;
+  const tooLarge = page.file.size > MAX_UPLOAD_BYTES;
+  const row = button.parentElement!;
+  row.append(cancel, browser);
+  row.before(element('p', 'note', 'Private pilot: when you click Rotate PDF, this file is uploaded to the local test server.'));
+
+  const show = (state: string, className: string, text: string) => {
+    out.dataset.state = state;
+    out.replaceChildren(element('p', className, text));
+    out.firstElementChild!.setAttribute('role', 'status');
+  };
+  const setBusy = (on: boolean) => {
+    button.disabled = on || tooLarge;
+    button.textContent = on ? 'Working…' : label;
+    cancel.hidden = !on;
+    if (on) browser.hidden = true;
+  };
+
+  button.onclick = async () => {
+    if (session.running) return;
+    let pages: string;
+    try { pages = page.pages(); } catch (error) { show('failed', 'er', (error as Error).message); return; }
+    setBusy(true);
+    try {
+      const result = await session.run(page.angle(), pages, (state) => show(state, 'note', WORDS[state] ?? ''));
+      out.innerHTML = await page.finish(result);
+      out.dataset.state = 'completed';
+    } catch (error) {
+      const known = error instanceof PilotError ? error : null;
+      show(known?.state ?? 'failed', known?.state === 'cancelled' ? 'note' : 'er', (error as Error).message);
+      browser.hidden = false;
+      setBusy(false);
+      if (known && !known.retry) button.disabled = true;
+      return;
+    }
+    setBusy(false);
+  };
+  cancel.onclick = () => session.discard();
+  browser.onclick = async () => {
+    session.discard();
+    browser.disabled = true;
+    delete out.dataset.state;
+    await page.local();
+    browser.disabled = false;
+    if (tooLarge) button.disabled = true;
+  };
+  page.change.addEventListener('click', () => session.discard());
+
+  if (tooLarge) {
+    show('failed', 'er', 'This PDF is larger than the 25 MB the server accepts. It has not been uploaded.');
+    button.disabled = true;
+    browser.hidden = false;
+  }
+  return () => session.discard();
+}

@@ -2,18 +2,19 @@
 
 Date: 2026-12-29. Branch: `backend-phase-2`.
 
-**Outcome:** the code of Phase 2 is written and, at commit `12a42ab`, passed every test on real PostgreSQL
-and Redis. Improvements made since then have only been tested locally. R2 has never been used for real.
+**Outcome:** the code of Phase 2 is written and, at commit `5b1a252`, passed every test on real PostgreSQL
+and Redis. R2 has never been used for real. A private frontend pilot exists for local development only.
 **The backend is not suitable for public deployment yet.**
 
 ## What was verified, and how
 
 | Level | What it covers |
 | --- | --- |
-| Verified on real services, at `12a42ab` | Migrations, file and job records, queue, worker, retries, recovery after a killed worker, cleanup, Rotate PDF; on Ubuntu with Python 3.12, PostgreSQL 17 and Redis 7 |
-| Tested locally, with SQLite and fakeredis | Changes since `12a42ab`: job limit per file, maximum lifetime, detection of content lost to the memory limit |
+| Verified on real services, at `5b1a252` | Migrations, file and job records, queue, worker, retries, recovery after a killed worker, cleanup, Rotate PDF, job limit per file, maximum lifetime, Linux memory and CPU limits; on Ubuntu with Python 3.12, PostgreSQL 17 and Redis 7 |
+| Tested in Chrome by a separate GitHub Actions job, with PostgreSQL and Redis | The private Rotate PDF pilot: upload, job, processing, download, cleanup. See the Actions page for the result |
+| Tested locally, with SQLite and fakeredis | More failure cases of the pilot, in Chrome |
 | Simulated | Cloudflare R2, with stubbed responses |
-| Pending | The current version in GitHub Actions; Linux memory and CPU limits; a real R2 bucket; heavy load; website build |
+| Pending | Cloudflare R2 with a real bucket; heavy load |
 | Not suitable for public deployment yet | No rate limit per client; worker not isolated from the server's files and network; privacy text |
 
 ## Test results
@@ -21,9 +22,9 @@ and Redis. Improvements made since then have only been tested locally. R2 has ne
 | Where | Unit | Integration |
 | --- | --- | --- |
 | [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52489437602), `12a42ab`, Ubuntu, Python 3.12 | 178 passed | 32 passed |
-| Current version, Windows, Python 3.14.11 | 189 passed | 44 pending: no PostgreSQL or Redis here |
+| [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52493347664), `5b1a252`, Ubuntu, Python 3.12 | 189 passed | 44 passed |
 
-GitHub shows the log only to signed-in users. The counts come from the tests in that commit, the success of
+GitHub shows the log only to signed-in users. The counts come from the tests in each commit, the success of
 both steps, and a workflow setting that turns a missing service into a failure instead of a skip.
 
 The 71 Phase 1 unit tests are included. One was changed on purpose: it asserted that browsers may not send
@@ -41,7 +42,7 @@ SQLite and a Redis imitation:
   Recovery waiting times were shortened for this check.
 - Logs held no secrets, tokens or tracebacks.
 
-## Improvements since `12a42ab`
+## Improvements in `5b1a252`
 
 - **Job limit per file.** One upload could fill all 100 job places. A file can now have 3 unfinished
   jobs. The count is made while holding a lock on the file's row, so simultaneous requests cannot
@@ -53,7 +54,7 @@ SQLite and a Redis imitation:
   and still reported success, so the user would have received an incomplete document. Such jobs now fail.
 - **Tests of the Linux limits.** A small PDF that inflates to 700 MiB is processed under a 512 MiB limit.
   The job must fail while two workers and the API carry on and nothing is left behind. Two more tests
-  replace the tool with code that exceeds the memory or CPU limit. None has run on Linux yet.
+  replace the tool with code that exceeds the memory or CPU limit. All three pass on Linux.
   In normal use the time limit ends a job before the CPU limit does, so the CPU limit is a second line
   of defence.
 
@@ -67,8 +68,8 @@ SQLite and a Redis imitation:
 | 4. Queue and worker | Done |
 | 5. R2 adapter | Done; real bucket pending |
 | 6. Rotate PDF end to end | Done |
-| 7. Security and tests | Done; tests of the Linux limits have not run yet |
-| 8. Frontend preparation and documentation | Done; see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md) |
+| 7. Security and tests | Done |
+| 8. Frontend preparation and documentation | Done, with a private pilot; see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md) |
 
 ## Architecture
 
@@ -188,17 +189,16 @@ a precaution to confirm with a real bucket. README explains the setup.
 | 7 | Retry and failure handling | PASS in GitHub Actions |
 | 8 | Local storage | PASS |
 | 9 | R2 adapter, as far as credentials permit | PASS with stubs; real bucket PENDING |
-| 10 | Temporary file expiry | PASS in GitHub Actions; new lifetime rule tested locally |
+| 10 | Temporary file expiry | PASS in GitHub Actions |
 | 11 | Rotate PDF end to end | PASS in GitHub Actions |
 | 12 | Secure download | PASS |
 | 13 | Unauthorized access rejected | PASS |
-| 14 | Automated tests pass | PASS at `12a42ab`; current version PENDING |
+| 14 | Automated tests pass | PASS in GitHub Actions |
 | 15 | Documentation | PASS |
 | 16 | Phase 1 tests still pass | PASS: 71 unit and 6 integration tests |
-| 17 | Frontend still functional | Files unchanged; not built, as `node_modules` is not installed |
+| 17 | Frontend still functional | PASS: with the pilot off, the built pages match the previous version and Rotate PDF works in Chrome |
 
 ## To complete Phase 2
 
-1. Run the current version in GitHub Actions, including the new tests of the Linux limits.
-2. Test the R2 adapter with a private test bucket, if R2 will be used.
-3. Before any public use: add rate limiting, isolate the worker, and update the website's privacy text.
+1. Test the R2 adapter with a private test bucket, if R2 will be used.
+2. Before any public use: add rate limiting, isolate the worker, and update the website's privacy text.

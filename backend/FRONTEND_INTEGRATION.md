@@ -1,85 +1,150 @@
-# Connecting the Rotate PDF page to the backend
+# Rotate PDF pilot: connecting the website to the backend
 
-A plan only. No website file has been changed, and the page still works entirely in the browser.
+A private pilot for local development. It is off by default, and **it is not production-secure**. With the
+pilot off, the Rotate PDF page works entirely in the browser, exactly as before.
 
-## How the page works today
+## Turning it on and off
 
-The tool is in `public/toolnest.js` (`'rotate-pdf'`, built on `pdfShell`).
+The pilot runs only if all of these are true:
 
-- One PDF is opened in the browser with `pdf-lib`; thumbnails come from a preview library.
-- `#rg` holds the page ranges and `#an` the angle. The thumbnails and `#rg` update each other.
-- `#go` runs the rotation, and `#out` shows a download link named `rotated.pdf`.
-- Errors appear in `#out`. The page states a 50 MB limit.
+1. The site runs with `npm run dev`. A build made with `npm run build` never contains the pilot, whatever
+   the settings say.
+2. `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT` is exactly `true`.
+3. `NEXT_PUBLIC_API_BASE_URL` is a `localhost` or `127.0.0.1` address without a path.
 
-## Recommendation
+If a value is not valid, the pilot stays off and the terminal running `npm run dev` says why. There is no
+switch on the page.
 
-**Keep browser processing as the default for this tool.** It is private, immediate and already works.
-Rotate PDF on the server proves the pipeline but gives visitors nothing new. Connect the site first
-for a tool that browsers do badly, and use this plan as the pattern.
+**To disable it,** set the flag to `false` or delete `.env.development.local`, then restart `npm run dev`.
 
-## Before connecting any tool
+## Running it locally
 
-1. **Update the privacy text.** `lib/site.ts` says "The tool code does not send your files to our
-   servers." `lib/content.ts` says files are processed in the browser and not uploaded. Both would be
-   untrue for a connected tool. Say what is uploaded, why, and that files are deleted after an hour.
-2. **Tell the user on the page**, before they start, that this tool uploads the file.
-3. Pass the integration tests in GitHub Actions, deploy the backend with HTTPS, and add rate limiting.
-4. Add the site's origin to `CORS_ORIGINS`.
+1. Start PostgreSQL and Redis, set up `backend/.env`, and apply the migrations, as described in
+   [README.md](README.md). Keep `CORS_ORIGINS=http://localhost:3000`.
+2. From `backend/`, start the API, the worker and the cleanup process, each in its own terminal:
 
-## Requests
+   ```bash
+   python -m uvicorn app.main:create_app --factory --reload
+   python -m app.worker
+   python -m app.cleanup --interval 60
+   ```
 
-The base address would come from a build setting such as `NEXT_PUBLIC_API_URL`. When it is empty, the
-page behaves exactly as today.
+3. In the repository root, create `.env.development.local`. Git ignores it.
 
-| User action | Request | Keep from the response |
+   ```text
+   NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT=true
+   NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+   ```
+
+4. In the repository root, run `npm install` once, then `npm run dev`.
+5. Open http://localhost:3000/rotate-pdf/ and choose a PDF. The page shows "Private pilot" when it is on.
+   Use `localhost`, not `127.0.0.1`: the API accepts only the exact origin in `CORS_ORIGINS`.
+
+Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`.
+
+## Where the code is
+
+| File | Purpose |
+| --- | --- |
+| `lib/pilot-config.ts` | Checks the settings |
+| `lib/rotate-pilot.ts` | Requests, polling, messages and the added buttons |
+| `app/[slug]/rotate-pilot.tsx` | Loads the pilot on the Rotate PDF page, in development only |
+| `app/[slug]/page.tsx` | Decides whether to load it |
+| `public/toolnest.js` | Two small additions that hand the chosen file to the pilot if it is loaded |
+| `scripts/test-pilot.mjs` | Automated tests without a browser |
+| `scripts/test-pilot-browser.mjs` | The complete workflow in Chrome, run by GitHub Actions |
+
+## What happens
+
+Nothing is sent when a file is chosen. When the user clicks Rotate PDF:
+
+| Step | Request | Shown |
 | --- | --- | --- |
-| Clicks Rotate PDF | `POST /api/v1/files/upload`, multipart field `file` | `file_id`, `access_token` |
-| (continues) | `POST /api/v1/jobs` with the body below | `job_id` |
-| (waits) | `GET /api/v1/jobs/{job_id}` | `status`, `progress`, `error` |
-| (completed) | `GET /api/v1/jobs/{job_id}/download` | The PDF, as a blob |
-| Changes file or leaves | `DELETE /api/v1/jobs/{job_id}` | Nothing |
+| Check pages and size (25 MiB) | None | An error, if there is one |
+| Upload | `POST /api/v1/files/upload`, field `file` | "Uploading your PDF…" |
+| Create the job | `POST /api/v1/jobs` with the body below | "Uploaded. Waiting to start…" |
+| Poll | `GET /api/v1/jobs/{job_id}` every second, after 10 seconds every 3 | The same, then "Rotating pages…" |
+| Download | `GET /api/v1/jobs/{job_id}/download` | "Getting the rotated PDF…" |
+| Check the result and offer it | None | "Done" and the usual download button |
+| Remove the server's copies | `DELETE /api/v1/jobs/{job_id}` | Nothing |
 
 ```json
 {"file_id": "...", "tool": "rotate-pdf", "parameters": {"angle": 90, "pages": "1-3, 5"}}
 ```
 
-- Every request after the upload needs the `X-Access-Token` header. Keep the token in a variable only:
-  not in the URL, local storage or analytics.
-- `angle` must be a number, so convert the value of `#an`. `pages` accepts the same format as `#rg`.
-- Upload on click, not on file selection, so that nothing is sent while the user is only looking.
+- No percentage is shown, because `progress` moves in steps and says nothing about the time left.
+- The button is disabled during a run, so repeated clicks do not start a second job.
+- **Cancel**, choosing another file, or leaving the page stops the run and asks the server to delete the
+  job. If no job exists yet, an upload cannot be deleted and expires after an hour.
+- After a refresh nothing resumes: the file has to be chosen again.
+- Polling stops after 3 minutes. Trying again continues with the same job.
 
-## Polling
+## When something fails
 
-Wait 1 second, then check every second for 10 seconds, then every 3 seconds. Stop after 3 minutes with
-a message. Pause while the tab is hidden, and cancel when the user picks another file.
-
-## Download
-
-A plain link cannot send the token header. Fetch the result as a blob and pass it to the page's
-existing `mk(blob, name)` helper, so the result looks the same as today.
-
-## Loading and error states
-
-| Situation | What the page shows |
+| Situation | Message and choices |
 | --- | --- |
-| Uploading | The existing busy state, with "Uploading" |
-| `queued` | "Waiting to start" |
-| `processing` | "Rotating", with `progress` |
-| `failed` | `error.message`, which is safe to display |
-| 413 or 415 | `error.message` from the response |
-| 422 | "Check the pages and angle", next to the fields |
-| 404 on a job | "This file has expired. Please add it again" |
-| 429 when creating a job | Wait for the file's other jobs to finish, then try again |
-| 503, or no connection | Fall back to browser processing |
+| Over 25 MiB | Not uploaded. Browser processing is offered; its 50 MB limit is unchanged |
+| Not reachable, or a 5xx answer | Try again, or use the browser |
+| 429 | The file has unfinished jobs: wait, then try again |
+| 401, 404 or 410 | The copy has expired. Trying again uploads the file again |
+| 413 or 415, or a damaged or protected PDF | Use the browser |
+| Temporary processing fault or timeout | Try again, or use the browser |
 
-## Fallback
+The page never retries an upload or switches to the browser by itself. **Rotate in my browser instead**
+runs the original code on the same file. Trying again reuses the upload while the server still has it.
 
-For a tool that also exists in the browser, use the browser version when the API address is not set,
-the API is unreachable or returns 503, or the file exceeds the server's 25 MiB limit but not the
-page's 50 MB. Do not fall back after `failed`: the browser would refuse the same file.
+## Privacy and security
 
-## Checks when it is built
+- The access token is kept in a private variable and sent only in the `X-Access-Token` header. It is
+  never put in a URL, browser storage, the page or a log.
+- The file's name is not sent; the server receives `document.pdf`.
+- Server messages are not shown. The page has its own text for each case.
+- Requests carry no cookies and do not follow redirects.
 
-Test the page with the API on, off and failing halfway; selected and all pages; a protected and a
-damaged PDF; and a file between 25 and 50 MB. Run `npm run build` and `npm run verify:seo`, and confirm
-that no other tool page changed.
+## Tests
+
+```bash
+npm run test:pilot
+```
+
+This needs Node 22.18 or newer, but no browser, server or installed packages.
+
+The job "Rotate PDF pilot in Chrome" in `.github/workflows/backend-tests.yml` runs on every push to
+`backend-phase-2` and on pull requests. It starts PostgreSQL 17, Redis 7, the API, the worker, the cleanup
+process and the site, then runs `scripts/test-pilot-browser.mjs`:
+
+- upload, job, processing, download, saving the file, and removal of all server copies from disk;
+- cancelling, and browser processing of a file the server refuses;
+- a published build made with the flag set to `true`, which must not contain the pilot;
+- no access token or file name in logs or URLs.
+
+It uses local storage. **Cloudflare R2 is not part of it and has not been tested with a real bucket.**
+
+To run it yourself, start everything as described above with an empty storage directory, send the output of
+the three backend processes to `.log` files, set the variables listed at the top of the script, and run
+`npm run test:pilot:browser`.
+
+On 2026-12-29 a wider set was run by hand in Chrome, with SQLite and a Redis imitation in place of
+PostgreSQL and Redis. It covered success, page selection, repeated clicks, invalid,
+damaged and oversized files, failures of the upload, the job and the API, expiry, cancelling, changing the
+file, refreshing, and browser processing after a failure. Those scripts are not in the repository.
+
+To check by hand: rotate selected pages; stop the API and try again; choose a PDF over 25 MiB; refresh during
+a run; then turn the pilot off and rotate again.
+
+## Known limitations
+
+- It has not been tried in Firefox or Safari, or with files stored in Cloudflare R2.
+- An upload without a job cannot be deleted early.
+- Deleting on refresh or close is a best effort. If the request is lost, the files expire within 2 hours.
+- The page opens the PDF in the browser first, so files the browser cannot read never reach the server.
+
+## Before any public use
+
+1. Update the privacy text. `lib/site.ts` says "The tool code does not send your files to our servers", and
+   `lib/content.ts` says files are not uploaded.
+2. Add rate limiting, isolate the worker, and deploy the backend with HTTPS.
+3. Replace the development-only checks deliberately, after a security review.
+
+Rotate PDF gains little from a server. A tool that browsers do badly, such as Compress PDF, is a better first
+public candidate.
