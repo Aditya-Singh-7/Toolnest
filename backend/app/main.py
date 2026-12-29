@@ -13,6 +13,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import Database
+from app.middleware.rate_limit import RateLimitMiddleware
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.middleware.safeguards import (
     BodySizeLimitMiddleware,
@@ -26,6 +27,8 @@ from app.worker.queue import JobQueue, create_broker
 logger = logging.getLogger(__name__)
 
 UPLOAD_PATH = "/api/v1/files/upload"
+JOBS_PATH = "/api/v1/jobs"
+LIVENESS_PATH = "/api/v1/health"
 # Room for the multipart headers around the file. The file itself is measured separately.
 MULTIPART_OVERHEAD_BYTES = 65_536
 
@@ -78,6 +81,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_middleware(
         ConcurrencyLimitMiddleware, path=UPLOAD_PATH, max_concurrent=settings.max_concurrent_uploads
+    )
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings=settings,
+        upload_path=UPLOAD_PATH,
+        jobs_path=JOBS_PATH,
+        exempt=LIVENESS_PATH,
     )
     app.add_middleware(
         ErrorBoundaryMiddleware,

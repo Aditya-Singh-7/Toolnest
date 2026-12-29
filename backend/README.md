@@ -29,8 +29,9 @@ Each request passes through these layers, outermost first:
 1. **Request context**: request ID, baseline headers, access log.
 2. **CORS**: only the origins in `CORS_ORIGINS`.
 3. **Error boundary**: request timeout, and a safe 500 for unexpected exceptions.
-4. **Upload concurrency limit** and **body size limit**, with a larger size for uploads only.
-5. **Exception handlers and routes**.
+4. **Rate limits** per visitor.
+5. **Upload concurrency limit** and **body size limit**, with a larger size for uploads only.
+6. **Exception handlers and routes**.
 
 Design choices worth knowing:
 
@@ -222,6 +223,30 @@ PowerShell use `curl.exe`, because `curl` is an alias for another command.
 Access ends at the expiry time. The files themselves go at the next cleanup run, or once the last job
 using them has ended.
 
+### Rate limits
+
+Each visitor is limited, before the request body is read. The answer is 429 `rate_limited` with
+`Retry-After`.
+
+| Requests | Default limit |
+| --- | --- |
+| Uploads | 10 a minute, 60 an hour, 3 at the same time |
+| New jobs | 20 a minute |
+| Status, download, delete and diagnostics | 240 a minute together |
+
+`GET /api/v1/health` has no limit, so monitoring keeps working. `.env.example` lists the settings.
+
+- **Counting:** in Redis, in fixed windows, so a visitor can briefly reach twice the limit where two
+  windows meet. Refused requests count too. Uploads at the same time are counted per API process.
+- **Visitor:** the IP address, or the /64 network for IPv6. People who share an address share its limits.
+  Redis holds a keyed hash of the address for at most an hour. Addresses are not logged.
+- **Without Redis:** uploads get 503 `uploads_unavailable`. Existing uploads and jobs stay reachable, without
+  limits.
+- **Behind a reverse proxy:** the proxy must append the visitor's address to `X-Forwarded-For`, or all
+  visitors share one limit. In nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Uvicorn
+  accepts that header only from `127.0.0.1`; for a proxy elsewhere, set `--forwarded-allow-ips` to its exact
+  address, never to `*`. Behind a CDN, let the proxy restore the visitor's address first.
+
 ### Response format
 
 ```json
@@ -258,7 +283,8 @@ Nothing has been deployed yet. Before a deployment:
 - Run the API, worker and cleanup process under a supervisor such as systemd, as a user without
   other privileges. Allow the worker `JOB_TIMEOUT_SECONDS` plus 30 seconds to stop.
 - Set Redis `maxmemory-policy` to `noeviction`, so queued messages are not discarded.
-- Limit requests per client at the reverse proxy, especially uploads: the API does not.
+- Make the reverse proxy pass on the visitor's address: see [Rate limits](#rate-limits). A connection
+  limit in the proxy is a useful second layer, because it acts before Python does any work.
 - Let the proxy accept bodies slightly larger than `MAX_UPLOAD_BYTES`.
 - Use the production-style command above behind a reverse proxy that provides HTTPS. Keep the API,
   PostgreSQL and Redis off public interfaces.
@@ -382,8 +408,7 @@ yet.
 ## Current limitations
 
 - Never run on a real Cloudflare R2 bucket.
-- Uploads are anonymous and there is no rate limit per client. The limit per file does not stop someone
-  who uploads many files.
+- Uploads are anonymous. Rate limits slow down one visitor, not someone with many addresses.
 - Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
 - An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
 - PDFs with structural damage are refused, even if some viewers can open them.
@@ -403,7 +428,6 @@ As of 2026-12-29.
   tested locally, with SQLite and a Redis imitation.
 - **Simulated:** R2, with stubbed responses.
 - **Pending:** Cloudflare R2 with a real bucket, and heavy load.
-- **Not suitable for public deployment yet:** there is no rate limit per client, and the website's
-  privacy text does not cover uploads.
+- **Not suitable for public deployment yet:** the website's privacy text does not cover uploads.
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

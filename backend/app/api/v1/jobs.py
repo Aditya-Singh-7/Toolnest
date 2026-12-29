@@ -100,7 +100,7 @@ def create_job(
     return _describe(job)
 
 
-@router.get("/{job_id}", responses=_errors(401, 404))
+@router.get("/{job_id}", responses=_errors(401, 404, 429))
 def get_job(job_id: UUID, token: AccessTokenDep, session: SessionDep) -> SuccessResponse[JobStatus]:
     return _describe(jobs.get_job(session, job_id, token))
 
@@ -116,7 +116,7 @@ def _stream(content: BinaryIO) -> Iterator[bytes]:
 @router.get(
     "/{job_id}/download",
     response_class=StreamingResponse,
-    responses={200: {"content": {"application/pdf": {}}}, **_errors(401, 404, 409, 410, 503)},
+    responses={200: {"content": {"application/pdf": {}}}, **_errors(401, 404, 409, 410, 429, 503)},
 )
 def download_output(
     job_id: UUID, token: AccessTokenDep, session: SessionDep, storage: StorageDep
@@ -147,7 +147,7 @@ def download_output(
     )
 
 
-@router.delete("/{job_id}", status_code=204, responses=_errors(401, 404))
+@router.delete("/{job_id}", status_code=204, responses=_errors(401, 404, 429))
 def delete_job(job_id: UUID, token: AccessTokenDep, session: SessionDep) -> None:
     """Remove access to the job immediately. The next cleanup run deletes its files."""
     jobs.delete_job(session, jobs.get_job(session, job_id, token))

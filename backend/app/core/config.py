@@ -57,6 +57,14 @@ class Settings(BaseSettings):
     download_timeout_seconds: float = Field(default=300, gt=0, le=3600)
     max_concurrent_uploads: int = Field(default=10, ge=1, le=1000)
 
+    # Per visitor (IP address)
+    max_concurrent_uploads_per_visitor: int = Field(default=3, ge=1)
+    rate_limit_uploads_per_minute: int = Field(default=10, ge=1)
+    rate_limit_uploads_per_hour: int = Field(default=60, ge=1)
+    rate_limit_jobs_per_minute: int = Field(default=20, ge=1)
+    # Everything else: status, download, delete and diagnostics
+    rate_limit_requests_per_minute: int = Field(default=240, ge=1)
+
     # Storage. Relative paths are relative to backend/.
     storage_provider: Literal["local", "r2"] = "local"
     local_storage_dir: Path = Path("var/storage")

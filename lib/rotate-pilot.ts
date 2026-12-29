@@ -132,7 +132,9 @@ export class RotateSession {
     if (status === 413) return new PilotError('This PDF is larger than the server accepts.');
     if (status === 415) return new PilotError('The server did not recognise this file as a PDF.');
     if (status === 422) return new PilotError('The server did not accept these pages or this angle.', true);
-    if (status === 429) return new PilotError('This file still has unfinished jobs. Wait a moment, then try again.', true);
+    if (status === 429) return new PilotError(this.#upload
+      ? 'There were too many requests, or this file still has unfinished jobs. Wait a minute, then try again.'
+      : 'You have uploaded too many files in a short time. Wait a few minutes, then try again.', true);
     if (status >= 500) return new PilotError('The processing server is busy or unavailable.', true);
     return new PilotError(UNEXPECTED, true);
   }

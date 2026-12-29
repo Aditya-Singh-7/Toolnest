@@ -26,7 +26,7 @@ class UploadedFile(BaseModel):
 @router.post(
     "/upload",
     status_code=201,
-    responses={code: {"model": ErrorResponse} for code in (413, 415, 422, 503)},
+    responses={code: {"model": ErrorResponse} for code in (413, 415, 422, 429, 503)},
 )
 def upload_file(
     file: UploadFile, session: SessionDep, storage: StorageDep, settings: SettingsDep

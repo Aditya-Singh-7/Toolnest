@@ -1,7 +1,7 @@
 import json
 from contextlib import contextmanager
 from datetime import UTC
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import fakeredis
 import pytest
@@ -45,7 +45,10 @@ def make_app(make_settings):
         app.state.queue.close()
         app.state.queue = Mock()
         app.state.database = Mock()
-        app.state.redis = Mock()
+        app.state.redis = MagicMock()
+        # The rate limits count one request.
+        pipeline = app.state.redis.pipeline.return_value.__enter__.return_value
+        pipeline.execute.return_value = [1, True] * 2
         return app
 
     return factory
@@ -101,6 +104,8 @@ def make_pipeline(make_settings, tmp_path):
         client = fakeredis.FakeRedis(server=fakeredis.FakeServer())
         broker = RedisBroker(client=client, middleware=[], namespace="unit")
         with open_pipeline(settings, Database(settings, engine), JobQueue(broker)) as pipeline:
+            pipeline.app.state.redis.close()
+            pipeline.app.state.redis = client
             yield pipeline
 
     return factory

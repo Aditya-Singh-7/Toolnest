@@ -5,10 +5,12 @@ same cases with real PostgreSQL and Redis. Both use the real API, queue library,
 process and local storage.
 """
 
+import os
 import threading
 from datetime import timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -340,6 +342,23 @@ def test_upload_that_expires_during_a_job_is_kept_until_it_ends(pipeline, monkey
     assert pipeline.cleaner.run().files_deleted == 1
     assert pipeline.cleaner.run().files_deleted == 0
     assert read_pages(pipeline.download(job_id, headers).content) == [(100, 90)]
+
+
+def test_requests_are_counted(pipeline):
+    for limit in ("uploads_per_minute", "requests_per_minute"):
+        setattr(pipeline.settings, f"rate_limit_{limit}", 2)
+    pipeline.app.middleware_stack = None  # Built again, with these limits.
+    # A visitor of its own, because the counts of an earlier test may still be there.
+    visitor = (f"visitor-{jobs.UUID(bytes=os.urandom(16))}", 1)
+    client = TestClient(pipeline.app, client=visitor)
+    pdf = {"file": ("a.pdf", make_pdf(), "application/pdf")}
+    uploads = [client.post("/api/v1/files/upload", files=pdf) for _ in range(3)]
+    others = [client.get("/api/v1/health/redis").status_code for _ in range(3)]
+    # A new minute may begin in between, which only allows more.
+    assert [response.status_code for response in uploads][:2] == [201, 201]
+    assert uploads[2].status_code in (201, 429) and others[:2] == [401, 401]
+    assert 429 in (uploads[2].status_code, others[2])
+    assert int(uploads[2].headers.get("Retry-After", 1)) in range(1, 3601)
 
 
 @pytest.mark.parametrize(

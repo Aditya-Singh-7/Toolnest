@@ -39,6 +39,11 @@ def make_settings():
             "redis_url": f"redis://:{REDIS_PASSWORD}@redis.invalid:6379/0",
             "health_token": HEALTH_TOKEN,
             "cors_origins": ["https://toolnest.example"],
+            # Out of the way, except in the tests about them.
+            "rate_limit_uploads_per_minute": 100_000,
+            "rate_limit_uploads_per_hour": 100_000,
+            "rate_limit_jobs_per_minute": 100_000,
+            "rate_limit_requests_per_minute": 100_000,
         }
         return load_settings(_env_file=None, **(values | overrides))
 
