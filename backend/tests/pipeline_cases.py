@@ -214,6 +214,134 @@ def test_result_of_a_job_deleted_while_running_is_discarded(pipeline, monkeypatc
     assert pipeline.cleaner.run().files_deleted == 2
 
 
+def upload(pipeline) -> tuple[str, dict]:
+    uploaded = pipeline.upload().json()["data"]
+    return uploaded["file_id"], {"X-Access-Token": uploaded["access_token"]}
+
+
+def age_file(pipeline, *, age: int, remaining: int) -> None:
+    """Pretend the upload happened `age` seconds ago and expires in `remaining` seconds."""
+    now = utcnow()
+    with pipeline.database.transaction() as session:
+        session.execute(
+            update(StoredFile)
+            .where(StoredFile.kind == "input")
+            .values(
+                created_at=now - timedelta(seconds=age),
+                expires_at=now + timedelta(seconds=remaining),
+            )
+        )
+
+
+def test_active_jobs_per_file_are_limited(pipeline):
+    pipeline.settings.max_active_jobs_per_file = 2
+    file_id, headers = upload(pipeline)
+    created = [pipeline.create(file_id, headers, angle=angle) for angle in (90, 180)]
+    assert [response.status_code for response in created] == [202, 202]
+    first, second = (response.json()["data"]["job_id"] for response in created)
+
+    refused = pipeline.create(file_id, headers, angle=270)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (429, "too_many_active_jobs")
+    assert int(refused.headers["Retry-After"]) > 0
+    # Repeating a request creates nothing, and other files are not affected.
+    assert pipeline.create(file_id, headers, angle=90).status_code == 200
+    assert pipeline.create(*upload(pipeline)).status_code == 202
+
+    # Completed, failed and deleted jobs all make room.
+    pipeline.runner.run(first)
+    assert pipeline.status(first, headers)["status"] == "completed"
+    third = pipeline.create(file_id, headers, angle=270)
+    assert third.status_code == 202
+    assert pipeline.create(file_id, headers, pages="1").status_code == 429
+    assert pipeline.client.delete(f"/api/v1/jobs/{second}", headers=headers).status_code == 204
+    bad = pipeline.create(file_id, headers, pages="9")
+    assert bad.status_code == 202
+    assert pipeline.create(file_id, headers, pages="1").status_code == 429
+    pipeline.runner.run(bad.json()["data"]["job_id"])
+    assert pipeline.create(file_id, headers, pages="1").status_code == 202
+
+
+def test_a_retry_reuses_its_job_and_its_place(pipeline, monkeypatch):
+    def broken(_):
+        raise StorageError("temporary")
+
+    pipeline.settings.max_active_jobs_per_file = 1
+    file_id, headers = upload(pipeline)
+    job_id = pipeline.create(file_id, headers).json()["data"]["job_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline.storage, "open", broken)
+        pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "queued"
+    assert pipeline.create(file_id, headers, angle=180).status_code == 429
+    pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "completed"
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(func.count()).select_from(Job)) == 1
+
+
+def test_jobs_do_not_extend_the_life_of_an_upload(pipeline):
+    file_id, headers = upload(pipeline)
+    age_file(pipeline, age=3500, remaining=100)
+
+    def file_expiry():
+        with pipeline.database.transaction() as session:
+            return session.scalar(select(StoredFile.expires_at).where(StoredFile.kind == "input"))
+
+    before = file_expiry()
+    for angle in (90, 180, 270):
+        job_id = pipeline.create(file_id, headers, angle=angle).json()["data"]["job_id"]
+        pipeline.runner.run(job_id)
+    assert file_expiry() == before
+
+
+def test_results_never_outlive_the_maximum_lifetime(pipeline):
+    file_id, headers = upload(pipeline)
+    maximum = pipeline.settings.file_max_lifetime_seconds
+    age_file(pipeline, age=maximum - 60, remaining=30)
+    job_id = pipeline.create(file_id, headers).json()["data"]["job_id"]
+    pipeline.runner.run(job_id)
+    assert pipeline.download(job_id, headers).status_code == 200
+    with pipeline.database.transaction() as session:
+        job = session.scalar(select(Job))
+        deadline = job.input_file.created_at + timedelta(seconds=maximum)
+        assert job.expires_at == job.output_file.expires_at == deadline
+
+
+def test_result_finished_after_the_maximum_lifetime_is_not_offered(pipeline):
+    file_id, headers = upload(pipeline)
+    job_id = pipeline.create(file_id, headers).json()["data"]["job_id"]
+    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 1, remaining=-1)
+    pipeline.runner.run(job_id)
+    assert pipeline.download(job_id, headers).status_code == 404
+    assert pipeline.cleaner.run().files_deleted == 2
+    assert pipeline.cleaner.run().files_deleted == 0
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["queued", "processing"])
+def test_upload_that_expires_during_a_job_is_kept_until_it_ends(pipeline, monkeypatch, running):
+    file_id, headers = upload(pipeline)
+    job_id = pipeline.create(file_id, headers).json()["data"]["job_id"]
+    age_file(pipeline, age=3700, remaining=-100)
+    # No new work for an expired file, but the accepted job may finish.
+    assert pipeline.create(file_id, headers, angle=180).status_code == 404
+    if running:
+        real_open = pipeline.storage.open
+
+        def clean_then_open(key):
+            assert pipeline.cleaner.run().files_deleted == 0
+            return real_open(key)
+
+        monkeypatch.setattr(pipeline.storage, "open", clean_then_open)
+    else:
+        assert pipeline.cleaner.run().files_deleted == 0
+    pipeline.runner.run(job_id)
+    monkeypatch.undo()
+    # Now only the upload is due. The result keeps its own, later expiry.
+    assert pipeline.cleaner.run().files_deleted == 1
+    assert pipeline.cleaner.run().files_deleted == 0
+    assert read_pages(pipeline.download(job_id, headers).content) == [(100, 90)]
+
+
 @pytest.mark.parametrize(
     "values",
     [

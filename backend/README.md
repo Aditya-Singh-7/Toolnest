@@ -5,7 +5,7 @@ separate application from the Next.js site in the repository root. The site stay
 processes files in the browser, and does not use this backend yet.
 
 One tool is available: `rotate-pdf`. See [verification status](#verification-status) before relying
-on this: it has not yet run on a real PostgreSQL or Redis server.
+on this. It is not ready for public deployment.
 
 ## Architecture
 
@@ -152,7 +152,7 @@ one server where the API, worker and cleanup process share a disk.
 2. Create an R2 API token with object read and write permission for that bucket only.
 3. Set `R2_ENDPOINT_URL`, `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
 4. As a safety net, add a lifecycle rule that deletes objects after 1 day. Keep it longer than
-   `FILE_RETENTION_SECONDS`.
+   `FILE_MAX_LIFETIME_SECONDS`.
 
 Files belong to the provider that stored them. After switching, old files cannot be read or cleaned
 up until you switch back, so let them expire first.
@@ -206,6 +206,19 @@ curl -H "X-Access-Token: TOKEN" -o rotated.pdf http://127.0.0.1:8000/api/v1/jobs
 
 `angle` is 90, 180 or 270 degrees clockwise. Leave out `pages` to rotate every page. In Windows
 PowerShell use `curl.exe`, because `curl` is an alias for another command.
+
+### Limits per file
+
+- **Unfinished jobs:** a file can have `MAX_ACTIVE_JOBS_PER_FILE` (3) queued or running jobs. Another
+  request gets 429 `too_many_active_jobs` with `Retry-After`. Completed, failed and deleted jobs do not
+  count. A job waiting for a retry does.
+- **Lifetime:** an upload expires `FILE_RETENTION_SECONDS` (1 hour) after it arrives, and creating jobs
+  does not change that. An accepted job may still finish after its upload has expired. Results are kept
+  for the same period after completion, but never beyond `FILE_MAX_LIFETIME_SECONDS` (2 hours) after
+  the upload.
+
+Access ends at the expiry time. The files themselves go at the next cleanup run, or once the last job
+using them has ended.
 
 ### Response format
 
@@ -342,8 +355,9 @@ yet.
 
 ## Current limitations
 
-- Never run on a real PostgreSQL, Redis or Cloudflare R2 service.
-- Uploads are anonymous and there is no rate limit per client.
+- Never run on a real Cloudflare R2 bucket.
+- Uploads are anonymous and there is no rate limit per client. The limit per file does not stop someone
+  who uploads many files.
 - The sandbox process has a time limit everywhere, but memory, CPU and output limits only on Linux. It
   is not isolated from the file system or network.
 - PDFs with structural damage are refused, even if some viewers can open them.
@@ -352,12 +366,18 @@ yet.
 
 ## Verification status
 
-Tested on 2026-12-29 with Python 3.14.11 on Windows 11:
+As of 2026-12-29.
 
-- **Passed:** 178 unit tests, lint, a clean installation, and a live run with separate API, worker and
-  cleanup processes. SQLite and a Redis imitation stood in for the real services.
-- **Pending:** 32 integration tests that need PostgreSQL and Redis, any use of a real R2 bucket, and any
-  run on Linux or Python 3.12. The GitHub Actions workflow covers all of these except R2, but has not run
-  yet.
+- **Verified on real services:** [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52489437602) passed at commit `12a42ab` on Ubuntu with Python
+  3.12, PostgreSQL 17 and Redis 7: 178 unit tests, 32 integration tests, and migrations applied, undone
+  and applied again.
+- **Tested locally only:** the changes made since that commit, which are the job limit per file, the
+  maximum lifetime and the check for content lost to the memory limit. All 189 unit tests pass on
+  Windows with Python 3.14.
+- **Simulated:** R2, with stubbed responses.
+- **Pending:** the 44 integration tests of the current version in GitHub Actions, including the first test
+  of the Linux memory and CPU limits; a real R2 bucket; heavy load.
+- **Not suitable for public deployment yet:** there is no rate limit per client, the worker is not
+  isolated from the server's files and network, and the website's privacy text does not cover uploads.
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

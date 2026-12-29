@@ -3,7 +3,6 @@
 import logging
 import shutil
 import tempfile
-from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -139,7 +138,7 @@ class JobRunner:
             storage_provider=self._storage.provider,
             storage_key=new_key(file_type.extension),
             created_at=now,
-            expires_at=now + timedelta(seconds=self._settings.file_retention_seconds),
+            expires_at=jobs.result_expiry(self._settings, claimed.uploaded_at, now),
         )
         # Recorded before it is saved, so cleanup can always find it.
         with self._database.transaction() as session:

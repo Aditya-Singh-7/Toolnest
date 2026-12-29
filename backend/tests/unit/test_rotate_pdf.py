@@ -4,8 +4,8 @@ import pikepdf
 import pytest
 
 from app.tools.base import ToolError, ToolLimits
-from app.tools.rotate_pdf import RotateParameters, rotate_pdf, select_pages
-from tests.support import make_pdf, read_pages
+from app.tools.rotate_pdf import RotateParameters, ran_out_of_memory, rotate_pdf, select_pages
+from tests.support import make_inflating_pdf, make_pdf, read_pages
 
 
 @pytest.fixture
@@ -84,3 +84,18 @@ def test_unusable_files_are_refused(rotate, content, code):
 def test_invalid_page_selection(pages):
     with pytest.raises(ToolError, match="invalid_pages"):
         select_pages(pages, 3)
+
+
+def test_harmless_warnings_do_not_fail_a_file(rotate):
+    content = make_inflating_pdf(1)
+    with pikepdf.open(io.BytesIO(rotate(content, angle=90))) as result:
+        assert result.pages[0].obj.Marker.Kept
+    # The library repairs a page without resources, and says so.
+    rotate(content.replace(b"/Resources<<>>", b" " * 14), angle=90)
+
+
+@pytest.mark.parametrize("reason", ["std::bad_alloc", "bad allocation"], ids=["linux", "windows"])
+def test_content_lost_to_the_memory_limit_is_noticed(reason):
+    lost = f"input (offset 250): error decoding stream data for object 4 0: {reason}"
+    assert ran_out_of_memory(["input: something harmless", lost])
+    assert not ran_out_of_memory(["input: Resources is missing or invalid; repairing"])

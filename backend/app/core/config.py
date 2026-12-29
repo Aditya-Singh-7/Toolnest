@@ -69,10 +69,13 @@ class Settings(BaseSettings):
 
     # Retention
     file_retention_seconds: int = Field(default=3600, ge=600, le=604_800)
+    # Counted from the upload. Nothing derived from a file is offered for longer than this.
+    file_max_lifetime_seconds: int = Field(default=7200, ge=600, le=604_800)
     metadata_retention_seconds: int = Field(default=604_800, ge=0)
 
     # Jobs and workers
     max_active_jobs: int = Field(default=100, ge=1)
+    max_active_jobs_per_file: int = Field(default=3, ge=1)
     job_timeout_seconds: int = Field(default=60, ge=1, le=3600)
     job_max_retries: int = Field(default=2, ge=0, le=10)
     job_memory_limit_mb: int = Field(default=1024, ge=256)
@@ -156,6 +159,12 @@ class Settings(BaseSettings):
         if any(path.is_relative_to(public) for public in PUBLIC_DIRS):
             raise ValueError("must not be inside a folder published by the website")
         return path
+
+    @model_validator(mode="after")
+    def _check_retention(self) -> "Settings":
+        if self.file_max_lifetime_seconds < self.file_retention_seconds:
+            raise ValueError("FILE_MAX_LIFETIME_SECONDS must not be below FILE_RETENTION_SECONDS")
+        return self
 
     @model_validator(mode="after")
     def _check_r2(self) -> "Settings":

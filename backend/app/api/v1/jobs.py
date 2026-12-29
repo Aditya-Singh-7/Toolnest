@@ -70,7 +70,7 @@ def _describe(job: Job) -> SuccessResponse[JobStatus]:
     )
 
 
-@router.post("", status_code=202, responses=_errors(401, 404, 422, 503))
+@router.post("", status_code=202, responses=_errors(401, 404, 422, 429, 503))
 def create_job(
     request: JobRequest,
     response: Response,

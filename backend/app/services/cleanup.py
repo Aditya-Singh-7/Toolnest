@@ -117,9 +117,16 @@ class Cleaner:
             ~in_use,
         )
         with self._database.transaction() as session:
-            # Marked first: from here on no new job can use the file, and a crash is resumed.
-            chosen = select(StoredFile.id).where(*expired).limit(BATCH)
+            # Locked before they are checked again below, so that a job created at the last moment
+            # is noticed. Files that a request holds right now are left for the next run.
+            chosen = (
+                select(StoredFile.id)
+                .where(*expired)
+                .limit(BATCH)
+                .with_for_update(of=StoredFile, skip_locked=True)
+            )
             ids = session.scalars(chosen).all()
+            # Marked first: from here on no new job can use the file, and a crash is resumed.
             session.execute(
                 update(StoredFile)
                 .where(StoredFile.id.in_(ids), *expired)

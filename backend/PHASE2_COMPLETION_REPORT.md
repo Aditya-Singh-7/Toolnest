@@ -1,64 +1,73 @@
 # ToolNest backend: Phase 2 completion report
 
-Date: 2026-12-29. Branch: `backend-phase-2`, based on commit `97c9b93`. Nothing is committed.
+Date: 2026-12-29. Branch: `backend-phase-2`.
 
-**Outcome:** all Phase 2 code is written and passes every test that can run here. **Phase 2 is not
-complete:** PostgreSQL, Redis and R2 were never available, so nothing has been proven on them.
+**Outcome:** the code of Phase 2 is written and, at commit `12a42ab`, passed every test on real PostgreSQL
+and Redis. Improvements made since then have only been tested locally. R2 has never been used for real.
+**The backend is not suitable for public deployment yet.**
 
 ## What was verified, and how
 
 | Level | What it covers |
 | --- | --- |
-| Verified with the real component | API, Dramatiq library, worker, sandbox process, local storage, validation, PDF rotation |
-| Verified with a stand-in | Database code (SQLite instead of PostgreSQL), queue (fakeredis instead of Redis) |
-| Verified with stubbed responses | Cloudflare R2 adapter |
-| Generated but not executed | PostgreSQL migration SQL |
-| Not verified | Real PostgreSQL, Redis and R2; Python 3.12; Linux, including the sandbox's memory and CPU limits |
+| Verified on real services, at `12a42ab` | Migrations, file and job records, queue, worker, retries, recovery after a killed worker, cleanup, Rotate PDF; on Ubuntu with Python 3.12, PostgreSQL 17 and Redis 7 |
+| Tested locally, with SQLite and fakeredis | Changes since `12a42ab`: job limit per file, maximum lifetime, detection of content lost to the memory limit |
+| Simulated | Cloudflare R2, with stubbed responses |
+| Pending | The current version in GitHub Actions; Linux memory and CPU limits; a real R2 bucket; heavy load; website build |
+| Not suitable for public deployment yet | No rate limit per client; worker not isolated from the server's files and network; privacy text |
 
 ## Test results
 
-Python 3.14.11 on Windows 11.
+| Where | Unit | Integration |
+| --- | --- | --- |
+| [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52489437602), `12a42ab`, Ubuntu, Python 3.12 | 178 passed | 32 passed |
+| Current version, Windows, Python 3.14.11 | 189 passed | 44 pending: no PostgreSQL or Redis here |
 
-| Suite | Passed | Failed | Skipped |
-| --- | --- | --- | --- |
-| Unit tests | 178 | 0 | 0 |
-| Phase 1 integration tests | 0 | 0 | 6 |
-| Phase 2 integration tests | 0 | 0 | 26 |
+GitHub shows the log only to signed-in users. The counts come from the tests in that commit, the success of
+both steps, and a workflow setting that turns a missing service into a failure instead of a skip.
 
-The 71 Phase 1 tests are included and pass. One was changed on purpose: it asserted that browsers may
-not send `DELETE`, which the new API needs. It now asserts that for `PUT`.
+The 71 Phase 1 unit tests are included. One was changed on purpose: it asserted that browsers may not send
+`DELETE`, which the new API needs. It now asserts that for `PUT`.
 
-20 of the unit tests are end-to-end cases, and the integration suite repeats them on real services. It
-also covers stored types, connection cleanup, and the worker and cleanup commands as separate processes,
-including a killed worker.
+The integration suite repeats the end-to-end cases on real services. It also covers stored types,
+connection cleanup, simultaneous job requests, the worker and cleanup commands as separate processes,
+and the sandbox limits.
 
-`.github/workflows/backend-tests.yml` runs everything on Ubuntu with Python 3.12, PostgreSQL 17 and
-Redis 7. **It has not run yet.** The integration tests were rehearsed on Windows with the stand-ins below
-to find mistakes in the tests, which is not a substitute for running them on the real services.
+An earlier live run on Windows used separate API, worker and cleanup processes in production mode, with
+SQLite and a Redis imitation:
 
-A live run used separate API, worker and cleanup processes in production mode, with the stand-ins above:
-
-- Upload, job, processing and download gave a correctly rotated PDF.
-- A 25 MiB file completed. One byte over the limit was refused.
-- API memory grew by about 3 MiB during a 25 MiB upload.
+- A 25 MiB file completed, and one byte over the limit was refused. API memory grew by about 3 MiB.
 - With 40 jobs waiting, the worker was killed and the queue wiped. All 40 completed after a restart.
   Recovery waiting times were shortened for this check.
-- The worker stopped cleanly on request. Logs held no secrets, tokens or tracebacks.
+- Logs held no secrets, tokens or tracebacks.
 
-The live-run scripts are not in the repository. Lint, formatting, a clean installation and dependency
-checks passed, and the packages resolve for Python 3.12 on Linux.
+## Improvements since `12a42ab`
+
+- **Job limit per file.** One upload could fill all 100 job places. A file can now have 3 unfinished
+  jobs. The count is made while holding a lock on the file's row, so simultaneous requests cannot
+  exceed it.
+- **Maximum lifetime.** Each new job used to give its upload another hour. The upload's expiry is now
+  fixed, and results never outlive the upload time plus 2 hours. Cleanup locks files before checking
+  them, so it cannot delete one that a new job has just been given.
+- **Lost content.** When a PDF reached the memory limit, the PDF library left out what it could not load
+  and still reported success, so the user would have received an incomplete document. Such jobs now fail.
+- **Tests of the Linux limits.** A small PDF that inflates to 700 MiB is processed under a 512 MiB limit.
+  The job must fail while two workers and the API carry on and nothing is left behind. Two more tests
+  replace the tool with code that exceeds the memory or CPU limit. None has run on Linux yet.
+  In normal use the time limit ends a job before the CPU limit does, so the CPU limit is a second line
+  of defence.
 
 ## Milestones
 
 | Milestone | Status |
 | --- | --- |
-| 1. Preparation and Phase 1 integration checks | Preparation done; the 6 tests are blocked |
-| 2. Models and migration | Done; real PostgreSQL pending |
+| 1. Preparation and Phase 1 integration checks | Done |
+| 2. Models and migration | Done |
 | 3. Upload, validation, local storage | Done |
-| 4. Queue and worker | Done; real Redis pending |
+| 4. Queue and worker | Done |
 | 5. R2 adapter | Done; real bucket pending |
-| 6. Rotate PDF end to end | Done with stand-ins |
-| 7. Security and tests | Done; Linux limits pending |
+| 6. Rotate PDF end to end | Done |
+| 7. Security and tests | Done; tests of the Linux limits have not run yet |
 | 8. Frontend preparation and documentation | Done; see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md) |
 
 ## Architecture
@@ -100,8 +109,8 @@ queued -> failed               (expired or deleted before starting)
 
 ### Cleanup
 
-Files expire 1 hour after upload, extended when a job is created. Results expire 1 hour after
-completion. Files used by queued or running jobs are kept. A file is marked `deleting`, removed from
+Files expire 1 hour after upload, whatever jobs are created. Results expire 1 hour after completion, and
+at most 2 hours after the upload. Files used by queued or running jobs are kept until those jobs end. A file is marked `deleting`, removed from
 storage, then marked `deleted`, so an interrupted run continues next time. File names are erased with
 the file. Records are removed 7 days later.
 
@@ -124,7 +133,7 @@ jobs without output and failed jobs without a reason.
 | Endpoint | Success | Main errors |
 | --- | --- | --- |
 | `POST /api/v1/files/upload` | 201 | 413 too large, 415 wrong type, 422 empty, 503 busy or storage down |
-| `POST /api/v1/jobs` | 202, or 200 if it exists | 401, 404, 422 invalid parameters, 503 queue full |
+| `POST /api/v1/jobs` | 202, or 200 if it exists | 401, 404, 422 invalid parameters, 429 too many unfinished jobs for the file, 503 queue full |
 | `GET /api/v1/jobs/{job_id}` | 200 | 401, 404 |
 | `GET /api/v1/jobs/{job_id}/download` | 200 | 401, 404, 409 not completed, 410 gone |
 | `DELETE /api/v1/jobs/{job_id}` | 204 | 401, 404 |
@@ -151,11 +160,13 @@ a precaution to confirm with a real bucket. README explains the setup.
   process with a time limit, its own directory, and no credentials in its environment.
 - **Files:** the upload is never modified. Downloads are always sent as attachments.
 - **Errors and logs:** users see fixed messages. Logs hold IDs and codes, not tokens or file names.
-- **Limits:** upload size, simultaneous uploads, waiting jobs, pages, output size, time and free disk.
+- **Limits:** upload size, simultaneous uploads, unfinished jobs in total and per file, pages, output size, time and free disk.
 
 ### Security limitations
 
-- No rate limit per client. Someone could fill the disk or queue up to the configured limits.
+- No rate limit per client. Someone who uploads many files, or holds upload connections open, can still
+  fill the queue, the upload slots or the disk up to the configured limits.
+- The total job limit is not exact: simultaneous requests for different files can pass it slightly.
 - The sandbox process can still read files its user can read, including `backend/.env`, and use the
   network. In production, pass secrets another way and restrict the worker with systemd or a container.
 - No memory limit for processing on Windows.
@@ -170,26 +181,24 @@ a precaution to confirm with a real bucket. README explains the setup.
 | --- | --- | --- |
 | 1 | Secure upload | PASS |
 | 2 | File validation | PASS |
-| 3 | Metadata in PostgreSQL | PENDING: SQLite only |
-| 4 | Jobs queued in Redis | PENDING: imitation only |
-| 5 | Workers run independently | PASS with stand-ins |
-| 6 | Status updates | PASS with stand-ins |
-| 7 | Retry and failure handling | PASS with stand-ins |
+| 3 | Metadata in PostgreSQL | PASS in GitHub Actions |
+| 4 | Jobs queued in Redis | PASS in GitHub Actions |
+| 5 | Workers run independently | PASS in GitHub Actions |
+| 6 | Status updates | PASS in GitHub Actions |
+| 7 | Retry and failure handling | PASS in GitHub Actions |
 | 8 | Local storage | PASS |
 | 9 | R2 adapter, as far as credentials permit | PASS with stubs; real bucket PENDING |
-| 10 | Temporary file expiry | PASS with stand-ins |
-| 11 | Rotate PDF end to end | PASS with stand-ins |
+| 10 | Temporary file expiry | PASS in GitHub Actions; new lifetime rule tested locally |
+| 11 | Rotate PDF end to end | PASS in GitHub Actions |
 | 12 | Secure download | PASS |
 | 13 | Unauthorized access rejected | PASS |
-| 14 | Automated tests pass | PENDING: 178 passed, 32 not run |
+| 14 | Automated tests pass | PASS at `12a42ab`; current version PENDING |
 | 15 | Documentation | PASS |
-| 16 | Phase 1 tests still pass | PASS for 71 unit tests; 6 integration tests PENDING |
+| 16 | Phase 1 tests still pass | PASS: 71 unit and 6 integration tests |
 | 17 | Frontend still functional | Files unchanged; not built, as `node_modules` is not installed |
 
 ## To complete Phase 2
 
-1. Push the branch so that GitHub Actions runs the 32 integration tests on real PostgreSQL and Redis.
-   Expect to fix something: they have never run there.
-2. Test the R2 adapter with a private test bucket.
-3. Confirm the sandbox's memory and CPU limits on Linux.
-4. Add rate limiting before any public use.
+1. Run the current version in GitHub Actions, including the new tests of the Linux limits.
+2. Test the R2 adapter with a private test bucket, if R2 will be used.
+3. Before any public use: add rate limiting, isolate the worker, and update the website's privacy text.

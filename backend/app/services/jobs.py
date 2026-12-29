@@ -7,7 +7,7 @@ retry_count identifies the attempt: a worker that lost its job cannot overwrite 
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -42,11 +42,20 @@ class ClaimedJob:
     input_key: str
     input_provider: str
     input_name: str
+    uploaded_at: datetime
 
 
 def _not_found(what: str) -> AppError:
     # The same answer for a wrong token and a missing record, so IDs cannot be probed.
     return AppError(404, "not_found", f"{what} not found")
+
+
+def result_expiry(settings: Settings, uploaded_at: datetime, now: datetime) -> datetime:
+    """The usual retention from now, but never past the maximum lifetime of the upload."""
+    return min(
+        now + timedelta(seconds=settings.file_retention_seconds),
+        uploaded_at + timedelta(seconds=settings.file_max_lifetime_seconds),
+    )
 
 
 def create_job(
@@ -91,7 +100,19 @@ def create_job(
         session.commit()
         return existing, False
 
-    active = session.scalar(select(func.count()).select_from(Job).where(Job.status.in_(ACTIVE)))
+    count_active = select(func.count()).select_from(Job).where(Job.status.in_(ACTIVE))
+    # Exact even for simultaneous requests, because of the row lock above.
+    if (
+        session.scalar(count_active.where(Job.input_file_id == file_id))
+        >= settings.max_active_jobs_per_file
+    ):
+        raise AppError(
+            429,
+            "too_many_active_jobs",
+            "This file already has the maximum number of unfinished jobs",
+            {"Retry-After": "10"},
+        )
+    active = session.scalar(count_active)
     if active >= settings.max_active_jobs:
         raise AppError(
             503, "queue_full", "The service is busy. Please try again", {"Retry-After": "30"}
@@ -110,9 +131,9 @@ def create_job(
         input_file_id=stored.id,
         created_at=now,
         queued_at=now,
-        expires_at=now + timedelta(seconds=settings.file_retention_seconds),
+        # The upload keeps its own expiry; cleanup spares it while a job still needs it.
+        expires_at=result_expiry(settings, stored.created_at, now),
     )
-    stored.expires_at = job.expires_at
     session.add(job)
     session.commit()
     return job, True
@@ -199,6 +220,7 @@ def claim_job(session: Session, job_id: UUID) -> ClaimedJob | None:
         input_key=job.input_file.storage_key,
         input_provider=job.input_file.storage_provider,
         input_name=job.input_file.original_filename,
+        uploaded_at=job.input_file.created_at,
     )
 
 

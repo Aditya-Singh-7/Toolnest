@@ -23,7 +23,7 @@ for a tool that browsers do badly, and use this plan as the pattern.
    servers." `lib/content.ts` says files are processed in the browser and not uploaded. Both would be
    untrue for a connected tool. Say what is uploaded, why, and that files are deleted after an hour.
 2. **Tell the user on the page**, before they start, that this tool uploads the file.
-3. Pass the 32 pending integration tests, deploy the backend with HTTPS, and add rate limiting.
+3. Pass the integration tests in GitHub Actions, deploy the backend with HTTPS, and add rate limiting.
 4. Add the site's origin to `CORS_ORIGINS`.
 
 ## Requests
@@ -69,6 +69,7 @@ existing `mk(blob, name)` helper, so the result looks the same as today.
 | 413 or 415 | `error.message` from the response |
 | 422 | "Check the pages and angle", next to the fields |
 | 404 on a job | "This file has expired. Please add it again" |
+| 429 when creating a job | Wait for the file's other jobs to finish, then try again |
 | 503, or no connection | Fall back to browser processing |
 
 ## Fallback

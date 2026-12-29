@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from datetime import UTC
 from unittest.mock import Mock
 
 import fakeredis
@@ -11,7 +12,8 @@ from alembic.script import ScriptDirectory
 from dramatiq.brokers.redis import RedisBroker
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import DateTime, create_engine, event
+from sqlalchemy.dialects.sqlite import DATETIME
 
 from app.core.config import BACKEND_DIR
 from app.db.session import Database
@@ -19,6 +21,15 @@ from app.main import create_app
 from app.worker.queue import JobQueue
 from tests.conftest import HEALTH_TOKEN
 from tests.support import open_pipeline
+
+
+class UtcDateTime(DATETIME):
+    """SQLite drops time zones; put UTC back, as PostgreSQL would."""
+
+    def result_processor(self, dialect, coltype):
+        parse = super().result_processor(dialect, coltype)
+        return lambda value: value and parse(value).replace(tzinfo=UTC)
+
 
 ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
 
@@ -81,6 +92,7 @@ def make_pipeline(make_settings, tmp_path):
             | overrides
         )
         engine = create_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+        engine.dialect.colspecs = engine.dialect.colspecs | {DateTime: UtcDateTime}
         event.listen(
             engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON")
         )

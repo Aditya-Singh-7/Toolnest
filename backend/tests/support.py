@@ -2,6 +2,7 @@
 
 import io
 import time
+import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -29,6 +30,34 @@ def make_pdf(rotations: tuple[int, ...] = (0,), **save_options: object) -> bytes
     buffer = io.BytesIO()
     pdf.save(buffer, **save_options)
     return buffer.getvalue()
+
+
+def make_inflating_pdf(megabytes: int) -> bytes:
+    """A small valid PDF with a compressed object stream that inflates to the given size.
+
+    The first page refers to an object in that stream as /Marker, so a test can see if it is lost.
+    """
+    packer = zlib.compressobj(1)
+    packed = packer.compress(b"6 0 ")
+    packed += b"".join(packer.compress(b" " * 2**20) for _ in range(megabytes))
+    packed += packer.compress(b"<</Kept true>>") + packer.flush()
+    bodies = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]/Resources<<>>/Marker 6 0 R>>",
+        b"<</Type/ObjStm/N 1/First 4/Filter/FlateDecode/Length %d>>stream\n%b\nendstream"
+        % (len(packed), packed),
+    ]
+    content, table = b"%PDF-1.5\n", bytes(6)
+    for number, body in enumerate(bodies, 1):
+        table += b"\x01" + len(content).to_bytes(4, "big") + b"\x00"
+        content += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    start = len(content)
+    table += b"\x01" + start.to_bytes(4, "big") + b"\x00"
+    table += b"\x02" + (4).to_bytes(4, "big") + b"\x00"
+    header = b"<</Type/XRef/Size 7/W[1 4 1]/Root 1 0 R/Length %d>>" % len(table)
+    content += b"5 0 obj\n%bstream\n%b\nendstream\nendobj\n" % (header, table)
+    return content + b"startxref\n%d\n%%%%EOF" % start
 
 
 def read_pages(content: bytes) -> list[tuple[int, int]]:

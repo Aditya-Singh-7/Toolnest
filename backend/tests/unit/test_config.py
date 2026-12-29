@@ -106,3 +106,9 @@ def test_storage_cannot_be_inside_the_website(make_settings):
             with pytest.raises(ConfigurationError, match="website"):
                 make_settings(**{name: path})
     assert make_settings().local_storage_dir.is_absolute()
+
+
+def test_maximum_lifetime_covers_the_retention(make_settings):
+    with pytest.raises(ConfigurationError, match="FILE_MAX_LIFETIME_SECONDS"):
+        make_settings(file_retention_seconds=7200, file_max_lifetime_seconds=7199)
+    make_settings(file_retention_seconds=7200, file_max_lifetime_seconds=7200)

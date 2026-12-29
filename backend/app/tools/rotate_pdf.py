@@ -1,5 +1,6 @@
 """Rotate all or selected PDF pages clockwise."""
 
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -30,6 +31,18 @@ def select_pages(pages: str | None, page_count: int) -> list[int]:
     return sorted(selected)
 
 
+def ran_out_of_memory(warnings: list) -> bool:
+    """Whether the PDF library dropped content because of the memory limit.
+
+    It treats a failed allocation as damage to work around: it logs a warning, leaves the object
+    out and carries on, so the output would look fine but lack part of the document.
+    """
+    return any(
+        re.search(r"bad.alloc|memory error|insufficient memory", str(warning))
+        for warning in warnings
+    )
+
+
 def rotate_pdf(
     source: Path, target: Path, parameters: RotateParameters, limits: ToolLimits
 ) -> None:
@@ -50,6 +63,8 @@ def rotate_pdf(
                 # Relative: a page that is already rotated turns further.
                 pdf.pages[index].rotate(parameters.angle, relative=True)
             pdf.save(target)
+            if ran_out_of_memory(pdf.get_warnings()):
+                raise ToolError("processing_failed")
     except pikepdf.PasswordError:
         raise ToolError("password_protected") from None
     except pikepdf.PdfError:

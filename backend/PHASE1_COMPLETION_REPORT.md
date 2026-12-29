@@ -1,9 +1,11 @@
 # ToolNest backend: Phase 1 completion report
 
-Date: 2026-12-29. Branch: `backend-phase-1`, based on commit `97c9b93`. The backend is uncommitted.
+Date: 2026-12-29. Originally written on `backend-phase-1`; the code is committed on
+`backend-phase-2`.
 
-**Outcome:** the foundation is complete and passes every check that could run. It has not been
-verified against a real PostgreSQL or Redis server, or on Python 3.12.
+**Outcome:** the foundation is complete. The checks that were pending when Phase 1 closed have since passed
+in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52489437602) at commit `12a42ab`: PostgreSQL 17, Redis 7 and Python 3.12 on Ubuntu.
+It is not suitable for public deployment on its own.
 
 ## Project overview
 
@@ -21,12 +23,12 @@ build on. It processes no files and the website does not use it.
 - Restrictive CORS, request size limit and request timeout
 - SQLAlchemy 2 engine and sessions using Psycopg 3
 - Redis client with timeouts and a single retry
-- Alembic environment, with no migrations or tables yet
+- Alembic environment. Phase 1 had no migrations or tables
 - Unit tests, integration tests and a definition of disposable test services
 
 ## Test results
 
-Python 3.14.11 on Windows 11.
+When Phase 1 closed, with Python 3.14.11 on Windows 11:
 
 | Automated tests | Count |
 | --- | --- |
@@ -35,8 +37,8 @@ Python 3.14.11 on Windows 11.
 | Failed | 0 |
 | Skipped | 6 |
 
-The 6 skipped tests are the pending integration tests: 4 for PostgreSQL and 2 for Redis. They have
-never run, so they may themselves need corrections.
+The 6 skipped tests need PostgreSQL (4) and Redis (2). They later passed in GitHub Actions, as part of the
+178 unit and 32 integration tests that Phase 1 and Phase 2 have together.
 
 | Other check | Status |
 | --- | --- |
@@ -44,7 +46,7 @@ never run, so they may themselves need corrections.
 | 28 checks against a live production-mode server | PASS |
 | Documented setup steps compared with the settings code | PASS |
 | Alembic `heads`, `history` and offline SQL | PASS |
-| Python 3.12 | PENDING: not installed; only dependency resolution was checked |
+| Python 3.12 | PASS in GitHub Actions |
 | Website build | PENDING: `node_modules` is not installed |
 
 The live-server and documentation checks used temporary scripts that are not in the repository.
@@ -76,8 +78,8 @@ This was a review and functional testing, not a penetration test.
 | Diagnostic success responses | Unit tests with mocks only |
 | Service refuses connections | Live server: 503 in about 2 s (PostgreSQL) and 4 s (Redis) |
 | Service accepts but never answers | Live server: 503 in about 3 s (PostgreSQL) and 4 s (Redis) |
-| Real queries, statement timeout, online migrations | PENDING |
-| Real Redis reads and writes | PENDING |
+| Real queries, statement timeout, online migrations | Real PostgreSQL 17 in GitHub Actions |
+| Real Redis reads and writes | Real Redis 7 in GitHub Actions |
 
 ## Frontend status
 
@@ -86,10 +88,10 @@ setting in `next.config.mjs` is intact. The website was not built or run as part
 
 ## Known limitations
 
-- The pending checks above.
+- The website build is still unchecked.
 - No rate limiting, and no enforced Redis password.
 - Transitive dependencies are not locked.
-- One global size limit and timeout, and `GET`-only CORS. Uploads will need changes to all three.
+- One global size limit and timeout, and `GET`-only CORS. Phase 2 changed all three for uploads.
 - A timed-out blocking request keeps its thread until its own work ends.
 
 ## Phase 1 acceptance checklist
@@ -98,16 +100,16 @@ setting in `next.config.mjs` is intact. The website was not built or run as part
 | --- | --- | --- |
 | Backend foundation | PASS | |
 | Configuration | PASS | |
-| Database connectivity foundation | PENDING | Code and failure handling pass; real PostgreSQL untested |
-| Redis connectivity foundation | PENDING | Code and failure handling pass; real Redis untested |
-| Alembic foundation | PENDING | Offline checks pass; online migration untested |
+| Database connectivity foundation | PASS | Real PostgreSQL in GitHub Actions |
+| Redis connectivity foundation | PASS | Real Redis in GitHub Actions |
+| Alembic foundation | PASS | Applied, undone and applied again on PostgreSQL |
 | API health endpoint | PASS | |
-| Protected diagnostics | PASS | Success responses verified with mocks only |
+| Protected diagnostics | PASS | |
 | Logging and error handling | PASS | |
 | Security checks | PASS | |
 | Unit tests | PASS | 71 of 71 |
-| Integration tests | PENDING | 0 of 6 run |
-| Python 3.12 | PENDING | |
+| Integration tests | PASS | 6 of 6, in GitHub Actions |
+| Python 3.12 | PASS | In GitHub Actions |
 | Documentation | PASS | |
 | Frontend unchanged | PASS | |
 | Backup | PASS | `toolnest-phase1-final.zip`; an archive cannot contain its own checksum, so that is reported separately |

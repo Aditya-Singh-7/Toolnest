@@ -1,7 +1,8 @@
 """The shared pipeline cases with real PostgreSQL and Redis."""
 
+import threading
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -9,10 +10,11 @@ from alembic.config import Config
 from sqlalchemy import inspect, select, text
 
 from app.core.config import ENV_FILE, Settings
-from app.db.models import Job, StoredFile
+from app.db.models import Job, StoredFile, utcnow
 from app.db.session import Database
 from app.worker.queue import JobQueue, create_broker
 from tests.pipeline_cases import *  # noqa: F403
+from tests.pipeline_cases import upload
 from tests.support import open_pipeline
 
 pytestmark = pytest.mark.integration
@@ -70,7 +72,8 @@ def test_metadata_is_stored_with_the_right_types(pipeline):
         assert (stored.mime_type, stored.deletion_status) == ("application/pdf", "active")
         # Times must come back with a time zone, whichever one the server uses.
         assert job.created_at.tzinfo is not None
-        assert stored.expires_at == job.expires_at == job.created_at + timedelta(hours=1)
+        assert stored.expires_at == stored.created_at + timedelta(hours=1)
+        assert job.expires_at == job.created_at + timedelta(hours=1)
 
 
 def test_requests_and_jobs_return_their_connections(pipeline):
@@ -81,3 +84,49 @@ def test_requests_and_jobs_return_their_connections(pipeline):
         pipeline.upload(b"not a pdf")
         pipeline.create(str(uuid4()), headers)
     assert pipeline.database.engine.pool.checkedout() == 0
+
+
+def test_simultaneous_requests_cannot_pass_the_job_limit(pipeline):
+    limit = pipeline.settings.max_active_jobs_per_file
+    file_id, headers = upload(pipeline)
+    barrier, codes = threading.Barrier(8), []
+
+    def create(pages: int) -> None:
+        barrier.wait()
+        # Different parameters, so that these are not duplicates of each other.
+        codes.append(pipeline.create(file_id, headers, pages=",".join("1" * pages)).status_code)
+
+    threads = [threading.Thread(target=create, args=(count,)) for count in range(1, 9)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(codes) == [202] * limit + [429] * (8 - limit)
+    with pipeline.database.transaction() as session:
+        assert len(session.scalars(select(Job.id)).all()) == limit
+
+
+def test_cleanup_waits_for_a_job_that_is_being_created(pipeline):
+    """A job accepted just before its file expires must still find the file."""
+    file_id, _ = upload(pipeline)
+    now = utcnow()
+    with pipeline.database.transaction() as session:
+        # What create_job does up to its commit, which here comes after the file has expired.
+        stored = session.scalar(
+            select(StoredFile).where(StoredFile.id == UUID(file_id)).with_for_update()
+        )
+        session.add(
+            Job(
+                tool="rotate-pdf",
+                parameters={"angle": 90},
+                dedupe_key="x",
+                input_file_id=stored.id,
+                expires_at=now + timedelta(hours=1),
+            )
+        )
+        session.flush()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("app.services.cleanup.utcnow", lambda: now + timedelta(minutes=61))
+            assert pipeline.cleaner.run().files_deleted == 0
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(StoredFile.deletion_status)) == "active"
