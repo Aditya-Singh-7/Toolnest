@@ -1,9 +1,12 @@
+import time
+
 import pytest
 import redis.exceptions
 import sqlalchemy.exc
 from fastapi.testclient import TestClient
 
 DIAGNOSTICS = ["/api/v1/health/database", "/api/v1/health/redis"]
+CLEANUP = "/api/v1/health/cleanup"
 
 
 def test_liveness_is_public_and_checks_no_dependencies(app, client):
@@ -18,7 +21,7 @@ def test_liveness_is_public_and_checks_no_dependencies(app, client):
     app.state.redis.ping.assert_not_called()
 
 
-@pytest.mark.parametrize("path", DIAGNOSTICS)
+@pytest.mark.parametrize("path", [*DIAGNOSTICS, CLEANUP])
 @pytest.mark.parametrize("headers", [{}, {"X-Health-Token": "wrong"}, {"X-Health-Token": b"\xff"}])
 def test_diagnostics_require_the_token(app, client, path, headers):
     response = client.get(path, headers=headers)
@@ -55,6 +58,23 @@ def test_unavailable_dependency_returns_safe_503(read_logs, app, client, auth, n
     logs = read_logs()
     assert any(type(error).__name__ in entry.get("exception_type", "") for entry in logs)
     assert "secret" not in str(logs)
+
+
+@pytest.mark.parametrize(("age", "status"), [(None, 503), (0, 200), (590, 200), (700, 503)])
+def test_cleanup_diagnostic(app, client, auth, age, status):
+    app.state.redis.get.return_value = None if age is None else str(int(time.time()) - age).encode()
+    response = client.get(CLEANUP, headers=auth)
+    assert response.status_code == status
+    if status == 503:
+        assert response.json()["error"]["code"] == "cleanup_overdue"
+    else:
+        assert age <= response.json()["data"]["seconds_since_success"] <= age + 5
+
+
+def test_cleanup_diagnostic_without_redis(app, client, auth):
+    app.state.redis.get.side_effect = redis.exceptions.ConnectionError("secret-redis")
+    response = client.get(CLEANUP, headers=auth)
+    assert (response.status_code, "secret" in response.text) == (503, False)
 
 
 def test_api_docs_are_hidden_in_production(make_app):

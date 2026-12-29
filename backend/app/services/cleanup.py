@@ -34,6 +34,11 @@ class CleanupResult:
     files_deleted: int = 0
     files_failed: int = 0
     records_purged: int = 0
+    steps_failed: int = 0
+
+    @property
+    def succeeded(self) -> bool:
+        return not self.steps_failed and not self.files_failed
 
 
 class Cleaner:
@@ -47,12 +52,23 @@ class Cleaner:
 
     def run(self) -> CleanupResult:
         result = CleanupResult()
-        self._recover_interrupted(result)
-        self._expire_waiting(result)
-        self._requeue_waiting(result)
-        self._delete_files(result)
-        self._purge_records(result)
-        self._remove_work_directories()
+        # Independent, so that trouble in one does not keep files from being deleted.
+        for step in (
+            self._recover_interrupted,
+            self._expire_waiting,
+            self._requeue_waiting,
+            self._delete_files,
+            self._purge_records,
+            self._remove_work_directories,
+        ):
+            try:
+                step(result)
+            except Exception as exc:
+                result.steps_failed += 1
+                logger.error(
+                    "A cleanup step failed",
+                    extra={"fields": {"step": step.__name__, **describe_exception(exc)}},
+                )
         logger.info("Cleanup finished", extra={"fields": vars(result)})
         return result
 
@@ -187,7 +203,7 @@ class Cleaner:
                 .execution_options(synchronize_session=False)
             ).rowcount
 
-    def _remove_work_directories(self) -> None:
+    def _remove_work_directories(self, _: CleanupResult) -> None:
         """Remove scratch directories left by workers that were killed."""
         oldest = time.time() - 2 * (self._settings.job_timeout_seconds + STORAGE_ALLOWANCE_SECONDS)
         for path in self._settings.work_dir.glob(f"{WORK_PREFIX}*"):

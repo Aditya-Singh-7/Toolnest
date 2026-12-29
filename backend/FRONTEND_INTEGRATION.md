@@ -85,7 +85,7 @@ Nothing is sent when a file is chosen. When the user clicks Rotate PDF:
 | --- | --- |
 | Over 25 MiB | Not uploaded. Browser processing is offered; its 50 MB limit is unchanged |
 | Not reachable, or a 5xx answer | Try again, or use the browser |
-| 429 | The file has unfinished jobs: wait, then try again |
+| 429 | Too many uploads or requests, or the file has unfinished jobs: wait, then try again |
 | 401, 404 or 410 | The copy has expired. Trying again uploads the file again |
 | 413 or 415, or a damaged or protected PDF | Use the browser |
 | Temporary processing fault or timeout | Try again, or use the browser |
@@ -143,7 +143,7 @@ a run; then turn the pilot off and rotate again.
 
 1. Update the privacy text. `lib/site.ts` says "The tool code does not send your files to our servers", and
    `lib/content.ts` says files are not uploaded.
-2. Add rate limiting, isolate the worker, and deploy the backend with HTTPS.
+2. Deploy the backend on Linux with HTTPS, and set up the proxy as [README.md](README.md#rate-limits) describes.
 3. Replace the development-only checks deliberately, after a security review.
 
 Rotate PDF gains little from a server. A tool that browsers do badly, such as Compress PDF, is a better first

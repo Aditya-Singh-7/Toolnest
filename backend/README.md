@@ -175,6 +175,10 @@ Without `--interval`, cleanup runs once and exits, which suits cron. It must run
 the retention period and recovers jobs after a crash. Stop any process with Ctrl+C; the worker
 finishes its current jobs first.
 
+Have monitoring call `GET /api/v1/health/cleanup`. It gives 503 `cleanup_overdue` if cleanup has not succeeded
+for `CLEANUP_MAX_AGE_SECONDS` (10 minutes): the process has stopped, a step fails, or a file cannot be
+deleted. Access to expired files ends on time even then, but the files stay on disk.
+
 Production-style API command:
 
 ```bash
@@ -188,6 +192,7 @@ Outside production, interactive docs are at http://127.0.0.1:8000/docs.
 | `GET /api/v1/health` | Public | The process is running |
 | `GET /api/v1/health/database` | `X-Health-Token` | PostgreSQL connectivity |
 | `GET /api/v1/health/redis` | `X-Health-Token` | Redis connectivity |
+| `GET /api/v1/health/cleanup` | `X-Health-Token` | Cleanup succeeded recently |
 | `POST /api/v1/files/upload` | Public | Upload a PDF; returns its ID and access token |
 | `POST /api/v1/jobs` | `X-Access-Token` | Create a job |
 | `GET /api/v1/jobs/{job_id}` | `X-Access-Token` | Status, progress and failure reason |
@@ -292,7 +297,7 @@ Nothing has been deployed yet. Before a deployment:
 - Set a Redis password. The application does not enforce one.
 - Set `CORS_ORIGINS` to the exact website origin, or leave it empty if browsers do not call the API.
 - Run the API, worker and cleanup process under a supervisor such as systemd, as a user without
-  other privileges. Allow the worker `JOB_TIMEOUT_SECONDS` plus 30 seconds to stop.
+  other privileges, on Linux 6.2 or newer. `deploy/systemd/` has examples. Allow the worker `JOB_TIMEOUT_SECONDS` plus 30 seconds to stop.
 - Set Redis `maxmemory-policy` to `noeviction`, so queued messages are not discarded.
 - Make the reverse proxy pass on the visitor's address: see [Rate limits](#rate-limits). A connection
   limit in the proxy is a useful second layer, because it acts before Python does any work.
@@ -411,7 +416,7 @@ yet.
   the job was created, the cleanup process sends it again after 5 minutes.
 - **Uploads return 503 `storage_unavailable`**: check permissions and free disk space
   (`STORAGE_MIN_FREE_BYTES`), whether `MAX_STORED_BYTES` is reached, or the R2 settings.
-- **Files are not deleted**: check that the cleanup process is running.
+- **Files are not deleted, or `cleanup_overdue`**: check that the cleanup process is running, and its log.
 - **`Activate.ps1` is blocked**: skip activation and use `.venv\Scripts\python.exe` instead of
   `python`.
 - **Port in use**: pass a different `--port`.
@@ -434,6 +439,9 @@ As of 2026-12-29.
   3.12, PostgreSQL 17 and Redis 7: 189 unit tests, 44 integration tests, and migrations applied, undone
   and applied again. This includes the job limit per file, the maximum lifetime, and the Linux memory and
   CPU limits.
+- **Security and production readiness:** the changes after that commit are tested by the same workflow, which
+  adds escape attempts from an isolated process. See the Actions page for the result of the latest commit and
+  the [Phase 2 report](PHASE2_COMPLETION_REPORT.md#security-and-production-readiness) for what is covered.
 - **Private Rotate PDF pilot:** the job "Rotate PDF pilot in Chrome" tests the complete workflow with real
   PostgreSQL and Redis on every push. Its result is on the repository's Actions page. More failure cases were
   tested locally, with SQLite and a Redis imitation.

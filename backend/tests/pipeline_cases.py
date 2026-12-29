@@ -5,6 +5,7 @@ same cases with real PostgreSQL and Redis. Both use the real API, queue library,
 process and local storage.
 """
 
+import io
 import os
 import threading
 from datetime import timedelta
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Job, StoredFile, utcnow
 from app.services import jobs
+from app.services.files import store_upload
 from app.storage.base import StorageError
 from tests.support import make_pdf, read_pages
 
@@ -203,6 +205,132 @@ def test_expired_files_and_records_are_removed(pipeline):
         session.execute(update(Job).values(expires_at=old))
         session.execute(update(StoredFile).values(deleted_at=old))
     assert pipeline.cleaner.run().records_purged == 3
+
+
+def stored_files(pipeline) -> list:
+    root = pipeline.settings.local_storage_dir
+    return [path for path in root.rglob("*") if path.is_file()]
+
+
+def expire_files(pipeline) -> None:
+    with pipeline.database.transaction() as session:
+        session.execute(update(StoredFile).values(expires_at=utcnow() - timedelta(minutes=1)))
+
+
+class Crash(BaseException):
+    """Ends the work where it is raised, without the handling that ordinary errors get."""
+
+
+def test_crash_during_an_upload_leaves_nothing_behind(pipeline, monkeypatch):
+    def crash(key, *_):
+        folder = pipeline.settings.local_storage_dir / key.split("/")[0]
+        folder.mkdir(parents=True)
+        (folder / "half.part").write_bytes(b"%PDF-")
+        raise Crash
+
+    with monkeypatch.context() as patch, pytest.raises(Crash):
+        patch.setattr(pipeline.storage, "save", crash)
+        with pipeline.database.transaction() as session:
+            store_upload(
+                session,
+                pipeline.storage,
+                pipeline.settings,
+                filename="a.pdf",
+                content_type=None,
+                content=io.BytesIO(make_pdf()),
+            )
+    assert len(stored_files(pipeline)) == 1
+    expire_files(pipeline)
+    assert pipeline.cleaner.run().files_deleted == 1
+    assert list(pipeline.settings.local_storage_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["before-saving", "after-saving"])
+def test_crash_while_storing_a_result_leaves_nothing_behind(pipeline, monkeypatch, saved):
+    job_id, headers = pipeline.submit()
+    real_save = pipeline.storage.save
+
+    def crash(*args):
+        if saved:
+            real_save(*args)
+        raise Crash
+
+    # Not even the runner's own tidying up happens, as if the process had been killed.
+    with monkeypatch.context() as patch, pytest.raises(Crash):
+        patch.setattr(pipeline.storage, "save", crash)
+        patch.setattr("app.worker.runner.update", lambda *_: (_ for _ in ()).throw(Crash()))
+        pipeline.runner.run(job_id)
+    assert len(stored_files(pipeline)) == 1 + saved
+    with pipeline.database.transaction() as session:
+        session.execute(update(Job).values(started_at=utcnow() - timedelta(hours=1)))
+    assert pipeline.cleaner.run().jobs_recovered == 1
+    pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "completed"
+    expire_files(pipeline)
+    # The upload, the lost result and the good one.
+    assert pipeline.cleaner.run().files_deleted == 3
+    assert list(pipeline.settings.local_storage_dir.iterdir()) == []
+
+
+def test_crash_during_deletion_is_resumed(pipeline, monkeypatch):
+    for _ in range(3):
+        pipeline.upload()
+    expire_files(pipeline)
+    real_delete, calls = pipeline.storage.delete, []
+
+    def crash(key):
+        calls.append(key)
+        if len(calls) == 2:
+            raise Crash
+        real_delete(key)
+
+    with monkeypatch.context() as patch, pytest.raises(Crash):
+        patch.setattr(pipeline.storage, "delete", crash)
+        pipeline.cleaner.run()
+    assert len(stored_files(pipeline)) == 2
+    assert pipeline.cleaner.run().files_deleted == 2
+    assert list(pipeline.settings.local_storage_dir.iterdir()) == []
+
+
+def test_trouble_in_one_cleanup_step_does_not_stop_the_others(pipeline, monkeypatch):
+    pipeline.upload()
+    expire_files(pipeline)
+
+    def broken(*_):
+        raise RuntimeError("broken")
+
+    cleaner = pipeline.cleaner
+    monkeypatch.setattr(cleaner, "_recover_interrupted", broken)
+    broken.__name__ = "_recover_interrupted"
+    result = cleaner.run()
+    assert (result.files_deleted, result.steps_failed, result.succeeded) == (1, 1, False)
+    assert pipeline.cleaner.run().succeeded
+
+
+def test_file_that_cannot_be_deleted_is_reported_and_retried(pipeline, monkeypatch):
+    pipeline.upload()
+    expire_files(pipeline)
+
+    def broken(_):
+        raise StorageError("no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline.storage, "delete", broken)
+        result = pipeline.cleaner.run()
+    assert (result.files_failed, result.succeeded) == (1, False)
+    result = pipeline.cleaner.run()
+    assert (result.files_deleted, result.succeeded) == (1, True)
+
+
+def test_work_directories_of_killed_workers_are_removed(pipeline):
+    work = pipeline.settings.work_dir
+    for name in ("job-old", "job-new", "unrelated"):
+        (work / name).mkdir(parents=True)
+        (work / name / "input").write_bytes(b"private")
+    for name in ("job-old", "unrelated"):
+        os.utime(work / name, (0, 0))
+    assert pipeline.cleaner.run().succeeded
+    assert {path.name for path in work.iterdir()} == {"job-new", "unrelated"}
 
 
 def test_file_in_use_is_not_deleted(pipeline):

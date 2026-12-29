@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     # Counted from the upload. Nothing derived from a file is offered for longer than this.
     file_max_lifetime_seconds: int = Field(default=7200, ge=600, le=604_800)
     metadata_retention_seconds: int = Field(default=604_800, ge=0)
+    # The cleanup diagnostic reports a problem if the last success is older than this
+    cleanup_max_age_seconds: int = Field(default=600, ge=60)
 
     # Jobs and workers
     max_active_jobs: int = Field(default=100, ge=1)

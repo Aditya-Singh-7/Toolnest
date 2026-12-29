@@ -125,8 +125,13 @@ def test_cleanup_process_deletes_expired_files(pipeline, start):  # noqa: F811
     pipeline.upload()
     with pipeline.database.transaction() as session:
         session.execute(update(StoredFile).values(expires_at=utcnow() - timedelta(minutes=1)))
+    health = "/api/v1/health/cleanup"
+    token = {"X-Health-Token": pipeline.settings.health_token.get_secret_value()}
+    pipeline.app.state.redis.delete("toolnest:cleanup:succeeded")
+    assert pipeline.client.get(health, headers=token).status_code == 503
     process = start("app.cleanup")
     assert process.wait(timeout=60) == 0
+    assert pipeline.client.get(health, headers=token).status_code == 200
     with pipeline.database.transaction() as session:
         assert session.scalar(select(StoredFile.deletion_status)) == "deleted"
     assert list(pipeline.settings.local_storage_dir.iterdir()) == []

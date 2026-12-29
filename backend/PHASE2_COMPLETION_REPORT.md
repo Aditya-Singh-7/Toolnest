@@ -15,7 +15,7 @@ and Redis. R2 has never been used for real. A private frontend pilot exists for 
 | Tested locally, with SQLite and fakeredis | More failure cases of the pilot, in Chrome |
 | Simulated | Cloudflare R2, with stubbed responses |
 | Pending | Cloudflare R2 with a real bucket; heavy load |
-| Not suitable for public deployment yet | No rate limit per client; worker not isolated from the server's files and network; privacy text |
+| Not suitable for public deployment yet | Privacy text; never deployed or tested under load; R2 untested |
 
 ## Test results
 
@@ -41,6 +41,31 @@ SQLite and a Redis imitation:
 - With 40 jobs waiting, the worker was killed and the queue wiped. All 40 completed after a restart.
   Recovery waiting times were shortened for this check.
 - Logs held no secrets, tokens or tracebacks.
+
+## Security and production readiness
+
+Added after `ebb77a4`. The README explains each part. Results are on the repository's Actions page.
+
+| Area | Added | Tested by |
+| --- | --- | --- |
+| Worker isolation | Landlock and seccomp: no other files, network, programs or processes. The process ends with its worker. Links are refused as output. Production does not run without isolation | 24 escape attempts on real Linux, which all succeed without the isolation and are all blocked with it; a killed worker |
+| Rate limits | Per visitor for uploads, jobs and other requests, and simultaneous uploads | Limits, forged proxy headers, Redis failure, browser access; real Redis |
+| Validation | Uploads without a PDF ending are refused; cap on everything stored; the total job limit is now exact | Hostile PDFs; simultaneous requests on real PostgreSQL |
+| Authorization | Review found no way around the tokens. No change to the code | Every endpoint with missing, wrong and other people's tokens; an unlisted endpoint fails the tests |
+| Cleanup | Steps are independent; `GET /api/v1/health/cleanup` reports when it stops | Crashes while uploading, storing a result and deleting; a killed worker |
+
+### Costs
+
+Nothing has been bought or deployed, and there are no new services, packages or database tables.
+
+| Resource | Effect |
+| --- | --- |
+| Server memory | Up to 1 GB for each job that runs at once, 2 by default. Plan for 4 GB in total, or use `WORKER_THREADS=1` on a smaller server |
+| Processor | Isolation adds little to each job. The example service caps the worker at 1.5 cores |
+| Server system | Needs Linux 6.2 or newer on x86-64, such as Ubuntu 24.04 |
+| Storage | At most `MAX_STORED_BYTES` (5 GiB), on disk or in R2. Raising it raises the possible R2 bill |
+| Redis | A few small keys per active visitor, for at most an hour, and one round trip per request |
+| Monitoring | Something has to call the cleanup diagnostic, such as a cron job or an uptime service |
 
 ## Improvements in `5b1a252`
 
@@ -133,9 +158,9 @@ jobs without output and failed jobs without a reason.
 
 | Endpoint | Success | Main errors |
 | --- | --- | --- |
-| `POST /api/v1/files/upload` | 201 | 413 too large, 415 wrong type, 422 empty, 503 busy or storage down |
+| `POST /api/v1/files/upload` | 201 | 413 too large, 415 wrong type, 422 empty or damaged, 429 too many, 503 busy, or storage or Redis down |
 | `POST /api/v1/jobs` | 202, or 200 if it exists | 401, 404, 422 invalid parameters, 429 too many unfinished jobs for the file, 503 queue full |
-| `GET /api/v1/jobs/{job_id}` | 200 | 401, 404 |
+| `GET /api/v1/jobs/{job_id}` | 200 | 401, 404; every endpoint for files and jobs can give 429 |
 | `GET /api/v1/jobs/{job_id}/download` | 200 | 401, 404, 409 not completed, 410 gone |
 | `DELETE /api/v1/jobs/{job_id}` | 204 | 401, 404 |
 
@@ -155,22 +180,22 @@ a precaution to confirm with a real bucket. README explains the setup.
   SHA-256 hash is stored, comparison takes constant time, and the token is accepted only in a header.
   A wrong token and a missing job give the same 404. **Anyone holding the token has full access, and a
   lost token cannot be recovered.**
-- **Uploads:** size, extension, declared type and file signature are checked. Only PDF is accepted, and
+- **Uploads:** size, extension, declared type, file signature and ending are checked. Only PDF is accepted, and
   the signature must be at the very start of the file.
 - **Processing:** untrusted PDFs are never opened in the API or worker process. Each job gets a separate
-  process with a time limit, its own directory, and no credentials in its environment.
+  process with a time limit, its own directory, and no credentials in its environment. On Linux it cannot
+  reach other files, the network or other processes.
 - **Files:** the upload is never modified. Downloads are always sent as attachments.
 - **Errors and logs:** users see fixed messages. Logs hold IDs and codes, not tokens or file names.
-- **Limits:** upload size, simultaneous uploads, unfinished jobs in total and per file, pages, output size, time and free disk.
+- **Limits:** upload size, simultaneous uploads, unfinished jobs in total and per file, pages, output size, time, stored
+  bytes and free disk, and requests per visitor.
 
 ### Security limitations
 
-- No rate limit per client. Someone who uploads many files, or holds upload connections open, can still
-  fill the queue, the upload slots or the disk up to the configured limits.
-- The total job limit is not exact: simultaneous requests for different files can pass it slightly.
-- The sandbox process can still read files its user can read, including `backend/.env`, and use the
-  network. In production, pass secrets another way and restrict the worker with systemd or a container.
-- No memory limit for processing on Windows.
+- Rate limits count IP addresses. Someone with many addresses can still fill the queue or the storage up to
+  the configured limits, and people behind one address share its limits.
+- Isolation relies on the Linux kernel. A flaw in the kernel itself could defeat it.
+- No isolation or memory limit for processing on Windows, which is for development only.
 - PDF contents such as scripts and links are preserved, not removed. There is no virus scan.
 - Pillow 13.0.0, installed by pikepdf, has a moderate advisory (CVE-2026-137940) with no fixed release.
   It affects a function this code never calls, and the rotate tool does not load Pillow. The other 47
@@ -201,4 +226,4 @@ a precaution to confirm with a real bucket. README explains the setup.
 ## To complete Phase 2
 
 1. Test the R2 adapter with a private test bucket, if R2 will be used.
-2. Before any public use: add rate limiting, isolate the worker, and update the website's privacy text.
+2. Before any public use: update the website's privacy text, then deploy to a test server and try it under load.

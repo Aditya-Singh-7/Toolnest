@@ -40,6 +40,7 @@ def make_settings():
             "health_token": HEALTH_TOKEN,
             "cors_origins": ["https://toolnest.example"],
             # Out of the way, except in the tests about them.
+            "max_concurrent_uploads_per_visitor": 1000,
             "rate_limit_uploads_per_minute": 100_000,
             "rate_limit_uploads_per_hour": 100_000,
             "rate_limit_jobs_per_minute": 100_000,

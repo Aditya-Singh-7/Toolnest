@@ -7,8 +7,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.api.deps import DatabaseDep, RedisDep, require_health_token
+from app.api.deps import DatabaseDep, RedisDep, SettingsDep, require_health_token
+from app.core.errors import AppError
 from app.core.responses import ErrorResponse, SuccessResponse
+from app.services.heartbeat import seconds_since_cleanup
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -19,6 +21,10 @@ class Liveness(BaseModel):
 
 class DependencyStatus(Liveness):
     latency_ms: float
+
+
+class CleanupStatus(Liveness):
+    seconds_since_success: int
 
 
 _diagnostic_options = {
@@ -50,3 +56,12 @@ def database_health(database: DatabaseDep) -> SuccessResponse[DependencyStatus]:
 @router.get("/redis", **_diagnostic_options)
 def redis_health(redis: RedisDep) -> SuccessResponse[DependencyStatus]:
     return _measure(redis.ping)
+
+
+@router.get("/cleanup", **_diagnostic_options)
+def cleanup_health(redis: RedisDep, settings: SettingsDep) -> SuccessResponse[CleanupStatus]:
+    """Fails if expired files are not being deleted. Meant for monitoring."""
+    age = seconds_since_cleanup(redis)
+    if age is None or age > settings.cleanup_max_age_seconds:
+        raise AppError(503, "cleanup_overdue", "Cleanup has not succeeded recently")
+    return SuccessResponse(data=CleanupStatus(seconds_since_success=age))

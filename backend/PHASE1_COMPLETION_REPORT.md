@@ -89,7 +89,7 @@ setting in `next.config.mjs` is intact. The website was not built or run as part
 ## Known limitations
 
 - The website build is still unchecked.
-- No rate limiting, and no enforced Redis password.
+- No rate limiting (added after Phase 2), and no enforced Redis password.
 - Transitive dependencies are not locked.
 - One global size limit and timeout, and `GET`-only CORS. Phase 2 changed all three for uploads.
 - A timed-out blocking request keeps its thread until its own work ends.
