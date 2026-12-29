@@ -15,6 +15,7 @@ from app.db.session import Database
 from app.files.validation import FILE_TYPES, safe_name
 from app.services import jobs
 from app.services.failures import FAILURE_MESSAGES
+from app.services.quota import check_room
 from app.storage.base import CHUNK_SIZE, ObjectMissingError, Storage, new_key
 from app.tools.base import ToolError
 from app.tools.registry import TOOLS
@@ -142,6 +143,7 @@ class JobRunner:
         )
         # Recorded before it is saved, so cleanup can always find it.
         with self._database.transaction() as session:
+            check_room(session, self._settings, self._storage.provider, output.size_bytes)
             session.add(output)
         completed = False
         try:

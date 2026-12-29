@@ -50,8 +50,8 @@ def test_rotate_pdf_end_to_end(pipeline):
 @pytest.mark.parametrize(
     ("content", "parameters", "code"),
     [
-        (b"%PDF-1.7\nnot really a pdf", {}, "invalid_file"),
-        (make_pdf((0,) * 5)[:-200], {}, "invalid_file"),
+        (b"%PDF-1.7\nnot really a pdf\nstartxref\n0\n%%EOF", {}, "invalid_file"),
+        (b"%PDF-1.7\n" + make_pdf((0,) * 5)[300:], {}, "invalid_file"),
         (make_pdf((0, 0)), {"pages": "3"}, "invalid_pages"),
     ],
     ids=["garbage", "truncated", "page-out-of-range"],
@@ -65,6 +65,31 @@ def test_bad_input_fails_without_retry(pipeline, content, parameters, code):
     with pipeline.database.transaction() as session:
         assert session.scalar(select(Job.retry_count)) == 0
         assert session.scalar(select(func.count()).select_from(StoredFile)) == 1
+
+
+def test_damaged_upload_is_refused_and_not_stored(pipeline):
+    response = pipeline.upload(make_pdf((0,) * 5)[:-200])
+    assert (response.status_code, response.json()["error"]["code"]) == (422, "damaged_file")
+    assert not pipeline.settings.local_storage_dir.exists()
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(func.count()).select_from(StoredFile)) == 0
+
+
+def test_stored_files_are_capped(pipeline):
+    size = len(make_pdf())
+    pipeline.settings.max_stored_bytes = 2 * size + 10
+    job_id, headers = pipeline.submit()
+    assert pipeline.upload().status_code == 201
+    response = pipeline.upload()
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_unavailable")
+
+    # Results count too. There is no room for this one, so the job is tried again later.
+    pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "queued"
+    assert pipeline.client.delete(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 204
+    assert pipeline.upload().status_code == 503, "a file takes room until it is really gone"
+    assert pipeline.cleaner.run().files_deleted == 1
+    assert pipeline.upload().status_code == 201
 
 
 def test_temporary_failure_is_retried(pipeline, monkeypatch):

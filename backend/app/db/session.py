@@ -3,10 +3,22 @@
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
+
+# Arbitrary numbers that identify the locks.
+_LOCKS = {"jobs": 7_401_001, "storage": 7_401_002}
+
+
+def take_turns(session: Session, name: str) -> None:
+    """Let one transaction at a time past this point, until it ends.
+
+    Needed before checking a total that other requests are adding to.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(_LOCKS[name])))
 
 
 class Database:

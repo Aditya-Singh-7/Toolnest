@@ -220,8 +220,19 @@ PowerShell use `curl.exe`, because `curl` is an alias for another command.
   for the same period after completion, but never beyond `FILE_MAX_LIFETIME_SECONDS` (2 hours) after
   the upload.
 
+- **Damage:** an upload without a PDF ending gets 422 `damaged_file`. Everything else about the content is
+  checked in the isolated process, and the job fails with a reason.
+
 Access ends at the expiry time. The files themselves go at the next cleanup run, or once the last job
 using them has ended.
+
+### Storage limit
+
+Uploads and results together can take up to `MAX_STORED_BYTES` (5 GiB), counted until cleanup has deleted
+the files. Beyond it, uploads get 503 `storage_unavailable` and finished jobs are tried again. **Cost:** this
+is also the most that a Cloudflare R2 bucket is asked to store. On a server, leave that much disk space, plus
+`STORAGE_MIN_FREE_BYTES` and room for work files. One visitor within the rate limits can upload about
+1.5 GB an hour, so a few determined visitors can still fill it; it empties again as files expire.
 
 ### Rate limits
 
@@ -399,7 +410,7 @@ yet.
 - **Jobs stay `queued`**: check that a worker is running and Redis is reachable. If Redis was down when
   the job was created, the cleanup process sends it again after 5 minutes.
 - **Uploads return 503 `storage_unavailable`**: check permissions and free disk space
-  (`STORAGE_MIN_FREE_BYTES`), or the R2 settings.
+  (`STORAGE_MIN_FREE_BYTES`), whether `MAX_STORED_BYTES` is reached, or the R2 settings.
 - **Files are not deleted**: check that the cleanup process is running.
 - **`Activate.ps1` is blocked**: skip activation and use `.venv\Scripts\python.exe` instead of
   `python`.

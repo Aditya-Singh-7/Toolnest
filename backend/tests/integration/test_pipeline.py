@@ -15,7 +15,7 @@ from app.db.session import Database
 from app.worker.queue import JobQueue, create_broker
 from tests.pipeline_cases import *  # noqa: F403
 from tests.pipeline_cases import upload
-from tests.support import open_pipeline
+from tests.support import make_pdf, open_pipeline
 
 pytestmark = pytest.mark.integration
 
@@ -104,6 +104,34 @@ def test_simultaneous_requests_cannot_pass_the_job_limit(pipeline):
     assert sorted(codes) == [202] * limit + [429] * (8 - limit)
     with pipeline.database.transaction() as session:
         assert len(session.scalars(select(Job.id)).all()) == limit
+
+
+def at_once(action, count: int = 8) -> list:
+    barrier, results = threading.Barrier(count), []
+
+    def run(index: int) -> None:
+        barrier.wait()
+        results.append(action(index))
+
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def test_simultaneous_requests_cannot_pass_the_queue_limit(pipeline):
+    pipeline.settings.max_active_jobs = 2
+    files = [upload(pipeline) for _ in range(8)]
+    codes = at_once(lambda index: pipeline.create(*files[index]).status_code)
+    assert sorted(codes) == [202] * 2 + [503] * 6
+
+
+def test_simultaneous_uploads_cannot_pass_the_storage_cap(pipeline):
+    pipeline.settings.max_stored_bytes = 3 * len(make_pdf())
+    codes = at_once(lambda _: pipeline.upload().status_code)
+    assert sorted(codes) == [201] * 3 + [503] * 5
 
 
 def test_cleanup_waits_for_a_job_that_is_being_created(pipeline):

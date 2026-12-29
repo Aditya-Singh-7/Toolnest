@@ -97,7 +97,7 @@ def test_repeated_request_returns_the_same_job(pipeline):
 
 
 def test_identical_job_can_be_created_after_failure(pipeline):
-    uploaded = pipeline.upload(b"%PDF-broken").json()["data"]
+    uploaded = pipeline.upload(b"%PDF-broken startxref").json()["data"]
     headers = {"X-Access-Token": uploaded["access_token"]}
     job_id = pipeline.create(uploaded["file_id"], headers).json()["data"]["job_id"]
     pipeline.runner.run(job_id)
@@ -135,6 +135,44 @@ def test_unknown_tool(pipeline):
         headers={"X-Access-Token": uploaded["access_token"]},
     )
     assert (response.status_code, response.json()["error"]["code"]) == (422, "unsupported_tool")
+
+
+def pdf_with(*objects: bytes) -> bytes:
+    """A PDF with a correct cross-reference table around the objects. The first is the root."""
+    content, table = b"%PDF-1.7\n", b"0000000000 65535 f \n"
+    for number, body in enumerate(objects, 1):
+        table += b"%010d 00000 n \n" % len(content)
+        content += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    count = len(objects) + 1
+    return content + b"xref\n0 %d\n%btrailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (
+        count,
+        table,
+        count,
+        len(content),
+    )
+
+
+CATALOG = b"<</Type/Catalog/Pages 2 0 R>>"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pdf_with(CATALOG, b"<</Type/Pages/Count 1/Kids[2 0 R]>>"),
+        pdf_with(CATALOG, b"<</Type/Pages/Count 1/Kids[" + b"[" * 100_000 + b"]>>"),
+        pdf_with(CATALOG, b"<</Type/Pages/Count 999999999/Kids[]>>"),
+        pdf_with(b"null"),
+        make_pdf().replace(b"startxref\n", b"startxref\n9999999999999999999999"),
+    ],
+    ids=["page-loop", "deep-nesting", "false-count", "no-root", "huge-offset"],
+)
+def test_hostile_files_fail_cleanly(pipeline, content):
+    job_id, headers = pipeline.submit(content)
+    pipeline.runner.run(job_id)
+    job = pipeline.status(job_id, headers)
+    assert job["status"] == "failed"
+    assert job["error"]["code"] in ("invalid_file", "processing_failed")
+    assert list(pipeline.settings.work_dir.iterdir()) == []
 
 
 def test_queue_limit(make_pipeline):

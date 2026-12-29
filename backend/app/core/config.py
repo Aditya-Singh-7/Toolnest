@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     storage_provider: Literal["local", "r2"] = "local"
     local_storage_dir: Path = Path("var/storage")
     storage_min_free_bytes: int = Field(default=1_073_741_824, ge=0)
+    # Uploads and results together, for either provider
+    max_stored_bytes: int = Field(default=5_368_709_120, ge=1024)
     r2_endpoint_url: str | None = None
     r2_bucket: str | None = None
     r2_access_key_id: SecretStr | None = None

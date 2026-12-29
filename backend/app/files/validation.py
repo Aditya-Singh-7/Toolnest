@@ -9,6 +9,7 @@ from typing import BinaryIO
 from app.core.errors import AppError
 
 MAX_SAFE_NAME = 150
+_ENDING_BYTES = 2048
 _UNSAFE = re.compile(r'[<>:"/\\|?*]')
 _WINDOWS_RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)
 
@@ -20,6 +21,8 @@ class FileType:
     mime_type: str
     accepted_mime_types: frozenset[str]
     signature: bytes
+    # Must appear near the end of the file, so that most damaged files are refused at once.
+    ending: bytes = b""
 
 
 PDF = FileType(
@@ -31,6 +34,8 @@ PDF = FileType(
         {"application/pdf", "application/x-pdf", "application/octet-stream"}
     ),
     signature=b"%PDF-",
+    # Where the PDF library starts reading. It looks at the last 1,054 bytes only.
+    ending=b"startxref",
 )
 
 # Every type accepted for upload. Add one only when a tool needs it.
@@ -61,7 +66,7 @@ def _unsupported(message: str) -> AppError:
 def validate_upload(
     filename: str | None, content_type: str | None, content: BinaryIO, max_bytes: int
 ) -> tuple[FileType, int]:
-    """Check size, extension, declared type and signature. Returns the type and size."""
+    """Check size, extension, declared type, signature and ending. Returns the type and size."""
     extension = os.path.splitext(display_name(filename or ""))[1].lower().lstrip(".")
     file_type = FILE_TYPES.get(extension)
     if file_type is None:
@@ -82,5 +87,8 @@ def validate_upload(
 
     if content.read(len(file_type.signature)) != file_type.signature:
         raise _unsupported("The file content does not match its extension")
+    content.seek(max(0, size - _ENDING_BYTES))
+    if file_type.ending not in content.read(_ENDING_BYTES):
+        raise AppError(422, "damaged_file", "The file is damaged or incomplete")
     content.seek(0)
     return file_type, size

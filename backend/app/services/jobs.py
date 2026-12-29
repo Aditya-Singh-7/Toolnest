@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.models import Job, StoredFile, utcnow
+from app.db.session import take_turns
 from app.services.access import token_matches
 from app.tools.base import Tool, ToolParameters
 
@@ -112,6 +113,7 @@ def create_job(
             "This file already has the maximum number of unfinished jobs",
             {"Retry-After": "10"},
         )
+    take_turns(session, "jobs")
     active = session.scalar(count_active)
     if active >= settings.max_active_jobs:
         raise AppError(

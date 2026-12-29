@@ -84,7 +84,7 @@ test('a file over 25 MiB is never uploaded, and one of exactly 25 MiB is', async
 test('refused requests give safe messages', async () => {
   for (const [step, status, state, retry, message] of [
     ['upload', 413, 'failed', false, /larger/], ['upload', 415, 'failed', false, /PDF/], ['upload', 503, 'failed', true, /busy/],
-    ['upload', 404, 'failed', true, /unexpected/], ['create', 422, 'failed', true, /pages/], ['upload', 429, 'failed', true, /uploaded too many/], ['create', 429, 'failed', true, /unfinished/],
+    ['upload', 404, 'failed', true, /unexpected/], ['create', 422, 'failed', true, /pages/], ['upload', 422, 'failed', false, /damaged/], ['upload', 429, 'failed', true, /uploaded too many/], ['create', 429, 'failed', true, /unfinished/],
     ['create', 503, 'failed', true, /busy/], ['create', 404, 'expired', true, /expired/], ['create', 401, 'expired', true, /expired/],
     ['status', 404, 'expired', true, /expired/], ['download', 410, 'expired', true, /expired/], ['download', 409, 'failed', true, /unexpected/],
   ]) {

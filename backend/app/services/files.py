@@ -11,6 +11,7 @@ from app.core.logging import describe_exception
 from app.db.models import StoredFile, utcnow
 from app.files.validation import display_name, safe_name, validate_upload
 from app.services.access import new_token
+from app.services.quota import check_room
 from app.storage.base import Storage, StorageError, new_key
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ def store_upload(
         expires_at=now + timedelta(seconds=settings.file_retention_seconds),
     )
     # The record comes first: if we crash while saving, cleanup still knows what to delete.
+    check_room(session, settings, storage.provider, size)
     session.add(stored)
     session.commit()
     try:

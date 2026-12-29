@@ -5,7 +5,7 @@ import pytest
 from app.core.errors import AppError
 from app.files.validation import MAX_SAFE_NAME, display_name, safe_name, validate_upload
 
-PDF = b"%PDF-1.7 content"
+PDF = b"%PDF-1.7 content startxref 0"
 
 
 @pytest.mark.parametrize(
@@ -22,6 +22,9 @@ PDF = b"%PDF-1.7 content"
         ("a.pdf", "application/pdf", b"junk" + PDF, 415, "unsupported_file_type"),
         ("a.pdf", "application/pdf", b"%PD", 415, "unsupported_file_type"),
         ("a.pdf", "application/pdf", b"", 422, "empty_file"),
+        ("a.pdf", "application/pdf", b"%PDF-", 422, "damaged_file"),
+        ("a.pdf", "application/pdf", b"%PDF-1.7 content", 422, "damaged_file"),
+        ("a.pdf", "application/pdf", PDF[:-5], 422, "damaged_file"),
         ("a.pdf", "application/pdf", PDF + b"x" * 100, 413, "content_too_large"),
     ],
 )
@@ -38,6 +41,12 @@ def test_accepted_uploads(mime):
     content = io.BytesIO(PDF)
     file_type, size = validate_upload("A.PDF", mime, content, max_bytes=len(PDF))
     assert (file_type.id, size, content.tell()) == ("pdf", len(PDF), 0)
+
+
+def test_ending_is_looked_for_only_near_the_end():
+    validate_upload("a.pdf", None, io.BytesIO(PDF + b"\n" * 1000), max_bytes=10_000)
+    with pytest.raises(AppError, match="damaged"):
+        validate_upload("a.pdf", None, io.BytesIO(PDF + b"\n" * 3000), max_bytes=10_000)
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // The backend's MAX_UPLOAD_BYTES.
 const WAIT_LIMIT_MS = 3 * 60_000;
 const SLOW = 'The server is taking longer than expected. You can try again; your file will not be uploaded twice.';
+const DAMAGED = 'The server could not read this PDF. It may be damaged.';
 const UNREACHABLE = 'The processing server could not be reached.';
 const UNEXPECTED = 'The server gave an unexpected answer.';
 
@@ -23,7 +24,7 @@ const expired = () => new PilotError('The uploaded copy has expired or was remov
 
 // Job error codes from backend/app/services/failures.py, in the words used on this page.
 const JOB_ERRORS: Record<string, [message: string, retry: boolean]> = {
-  invalid_file: ['The server could not read this PDF. It may be damaged.', false],
+  invalid_file: [DAMAGED, false],
   password_protected: ['This PDF is password-protected.', false],
   too_many_pages: ['This PDF has too many pages for the server.', false],
   invalid_pages: ['The selected pages do not exist in this PDF.', false],
@@ -131,6 +132,7 @@ export class RotateSession {
     if (this.#upload && (status === 401 || status === 404 || status === 410)) return expired();
     if (status === 413) return new PilotError('This PDF is larger than the server accepts.');
     if (status === 415) return new PilotError('The server did not recognise this file as a PDF.');
+    if (status === 422 && !this.#upload) return new PilotError(DAMAGED);
     if (status === 422) return new PilotError('The server did not accept these pages or this angle.', true);
     if (status === 429) return new PilotError(this.#upload
       ? 'There were too many requests, or this file still has unfinished jobs. Wait a minute, then try again.'
