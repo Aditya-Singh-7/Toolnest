@@ -14,10 +14,6 @@ concurrency:
   group: docker-tests-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: bash
-
 env:
   IMAGE_TAG: ci
   SITE_DOMAIN: site.toolnest.test
@@ -34,6 +30,9 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
+        # Named here, because only then does a failure before "| tee" count (pipefail). GitHub ignores
+        # a default for the whole workflow in jobs that have defaults of their own.
+        shell: bash
         working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +60,9 @@ jobs:
       COMPOSE_PROFILES: tests
     defaults:
       run:
+        # Named here, because only then does a failure before "| tee" count (pipefail). GitHub ignores
+        # a default for the whole workflow in jobs that have defaults of their own.
+        shell: bash
         working-directory: deploy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,6 +121,9 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     defaults:
       run:
+        # Named here, because only then does a failure before "| tee" count (pipefail). GitHub ignores
+        # a default for the whole workflow in jobs that have defaults of their own.
+        shell: bash
         working-directory: deploy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,14 +219,19 @@ jobs:
         if: failure()
         run: docker compose ps --all; docker compose logs --no-color --tail 60
 
-      # Information only, for now. The scanner gets a copy of the image and no access to Docker.
+      # What it finds is information only, for now. A scan that does not work is a failure, because
+      # an empty report would look like good news. The scanner gets a copy of the image and no access
+      # to Docker. It runs as the owner of that copy, which only its owner may read.
       - name: Known vulnerabilities
         if: ${{ !cancelled() }}
-        continue-on-error: true
         timeout-minutes: 8
         run: |
           docker save "toolnest-backend:$IMAGE_TAG" -o "$RUNNER_TEMP/image.tar"
-          docker run --rm --cap-drop ALL --security-opt no-new-privileges:true -v "$RUNNER_TEMP/image.tar:/image.tar:ro" \
+          mkdir "$RUNNER_TEMP/grype"
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/image.tar:/image.tar:ro" -v "$RUNNER_TEMP/grype:/work" \
+            -e HOME=/work -e TMPDIR=/work -e GRYPE_DB_CACHE_DIR=/work/db -e GRYPE_CHECK_FOR_APP_UPDATE=false \
             anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
-            docker-archive:/image.tar -q | tee vulnerabilities.txt
-          { echo "### Known vulnerabilities in the image"; echo '```'; head -n 100 vulnerabilities.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            docker-archive:/image.tar | tee vulnerabilities.txt
+          { echo "### Known vulnerabilities in the image"; echo '```'; cat vulnerabilities.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -qE '^(NAME .*VULNERABILITY|No vulnerabilities found)' vulnerabilities.txt

@@ -233,7 +233,7 @@ def pipeline(web: Web, options: argparse.Namespace) -> None:
     path = f"{JOBS}/{job}/download"
     status, headers, result = web.call("GET", path, X_Access_Token=token)
     check("download", status == 200 and headers.get_content_type() == "application/pdf", status)
-    turned = "import io, sys, pikepdf; print(pikepdf.open(io.BytesIO(sys.stdin.buffer.read())).pages[0].Rotate)"
+    turned = "import io, sys, pikepdf; pdf = pikepdf.open(io.BytesIO(sys.stdin.buffer.read())); print(pdf.pages[0].Rotate)"
     check("the page is turned", inside("worker", "python", "-c", turned, stdin=result, ok=False).strip() == "90")
     check("no download without the token", web.call("GET", path)[0] == 401)
     check("no download with another token", web.call("GET", path, X_Access_Token="x" * 43)[0] in (401, 404))

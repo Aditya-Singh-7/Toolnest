@@ -38,11 +38,11 @@ ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
 
 
 @pytest.fixture
-def make_app(make_settings):
+def make_app(make_settings, tmp_path):
     """Create an app whose PostgreSQL and Redis clients are mocks."""
 
     def factory(**overrides: object) -> FastAPI:
-        app = create_app(make_settings(**overrides))
+        app = create_app(make_settings(**{"local_storage_dir": tmp_path / "storage"} | overrides))
         app.state.database.close()
         app.state.redis.close()
         app.state.queue.close()
