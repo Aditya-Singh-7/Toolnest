@@ -7,6 +7,7 @@ from app.tools.base import ToolError, ToolLimits
 from app.tools.pdf import ran_out_of_memory, select_pages
 from app.tools.rotate_pdf import RotateParameters, rotate_pdf
 from tests.support import make_inflating_pdf, make_pdf, read_pages
+from tests.unit.test_compress_pdf import add_signature_field, edited
 
 
 @pytest.fixture
@@ -100,3 +101,19 @@ def test_content_lost_to_the_memory_limit_is_noticed(reason):
     lost = f"input (offset 250): error decoding stream data for object 4 0: {reason}"
     assert ran_out_of_memory(["input: something harmless", lost])
     assert not ran_out_of_memory(["input: Resources is missing or invalid; repairing"])
+
+
+@pytest.mark.parametrize("layout", ["own-object", "inside-field", "inside-form", "inside-parent"])
+def test_signed_documents_are_refused(rotate, tmp_path, layout):
+    content = edited(make_pdf((0,)), lambda pdf: add_signature_field(pdf, layout))
+    with pytest.raises(ToolError, match="signed_document"):
+        rotate(content, angle=90)
+    assert not (tmp_path / "out").exists()
+
+
+def test_form_that_awaits_a_signature_is_rotated(rotate):
+    content = edited(make_pdf((0,)), lambda pdf: add_signature_field(pdf, "empty"))
+    result = rotate(content, angle=90)
+    assert read_pages(result) == [(100, 90)]
+    with pikepdf.open(io.BytesIO(result)) as pdf:
+        assert str(pdf.Root.AcroForm.Fields[0].T) == "Signature1"

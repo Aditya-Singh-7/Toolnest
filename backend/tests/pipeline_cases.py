@@ -442,6 +442,23 @@ def test_result_of_a_job_deleted_while_running_is_discarded(pipeline, monkeypatc
     assert pipeline.cleaner.run().files_deleted == 2
 
 
+def test_job_that_completes_while_it_is_being_deleted_leaves_no_result(pipeline, monkeypatch):
+    job_id, headers = pipeline.submit()
+    real_get = jobs.get_job
+
+    def complete_after_reading(*args):
+        job = real_get(*args)
+        pipeline.runner.run(job_id)
+        return job
+
+    monkeypatch.setattr(jobs, "get_job", complete_after_reading)
+    assert pipeline.client.delete(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 204
+    with pipeline.database.transaction() as session:
+        job = session.scalar(select(Job))
+        assert job.status == "completed" and job.output_file_id and job.deleted_at
+    assert pipeline.cleaner.run().files_deleted == 2
+
+
 def upload(pipeline) -> tuple[str, dict]:
     uploaded = pipeline.upload().json()["data"]
     return uploaded["file_id"], {"X-Access-Token": uploaded["access_token"]}

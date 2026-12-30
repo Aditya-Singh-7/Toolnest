@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 BATCH = 500
 # Time beyond the processing limit for loading the input and storing the output.
 STORAGE_ALLOWANCE_SECONDS = 180
+# Longest time for deleting files in one run. While storage hangs, a single deletion can take 90
+# seconds, and jobs must still be recovered.
+DELETION_SECONDS = 120
 # How long a job may wait before its message is presumed lost and sent again.
 REQUEUE_AFTER_SECONDS = 300
 
@@ -160,7 +163,11 @@ class Cleaner:
                 )
                 .limit(BATCH)
             ).all()
+        deadline = time.monotonic() + DELETION_SECONDS
         for file_id, key in pending:
+            if time.monotonic() > deadline:
+                logger.warning("Deleting files takes long; the rest follows in the next run")
+                break
             try:
                 self._storage.delete(key)
             except Exception as exc:

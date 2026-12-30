@@ -101,8 +101,8 @@ The job status gives `input_size_bytes` and, once completed, `output_size_bytes`
 - A photo that needs more memory than `JOB_MEMORY_LIMIT_MB` is left as it is too. 48 megapixels needed 536 MB in a
   measurement on Windows, so photos up to the 50 megapixel limit should fit in the default 1,024 MB.
 - Compressing a result again can shrink it further, and each time costs some photo quality.
-- Only Compress PDF refuses signed files. Rotate PDF changes them, which breaks the signature. The page tools make a new
-  document without it.
+- Compress PDF and Rotate PDF refuse signed files with `signed_document`, because any change breaks the signature. The page
+  tools make a new document without it. The browser versions of these tools do not check for signatures.
 - The result needs PDF 1.5, so a PDF/A-1 file no longer meets that standard, although it still says so.
 - Colour profiles and camera data inside a photo's JPEG are dropped. PDF viewers use the PDF's own colour space.
 
@@ -120,8 +120,14 @@ already installs Pillow, which is now pinned in `requirements.txt` because this 
 
 ## Cloudflare R2
 
-**Status:** `python -m app.storage` has passed with a real private bucket: connect, save, read, private, delete. Jobs,
-retention and cleanup have been tested only against a simulated service.
+**Status:** `python -m app.storage` has passed with a real private bucket. On 2026-12-29 and 30 the real API, worker and cleanup also ran
+against that bucket for 2 hours with unchanged limits, and every check passed: all four tools, cancellation, a refused save and a refused
+deletion that were repeated, a killed worker, a killed upload, and deletion after the 1-hour and 2-hour limits.
+
+That test ran on Windows with SQLite and a Redis imitation, so R2 together with PostgreSQL, Redis and Linux isolation is still untested, and
+so is a long R2 outage. The computer stopped the test for lack of memory after 66 minutes. It continued about a minute later with
+the same database and files, and a new access token for the last result. The upload that was killed never reached R2, so
+deleting an object that arrives without its record being completed is tested only with the simulated service.
 
 ### Setting it up
 
@@ -174,7 +180,8 @@ retention and cleanup have been tested only against a simulated service.
 
   Access ends exactly at the limit. The object can stay a few minutes longer: until the next run, until a result that is
   being saved has settled (3 minutes), or until a job of a dead worker is given up (4 minutes).
-- **Failed deletion:** logged with the file's ID and tried again at every run, without holding up other files. The record
+- **Failed deletion:** logged with the file's ID and tried again at every run, without holding up other files. While storage
+  hangs, a run stops deleting after 2 minutes, so that jobs are still recovered. The record
   is kept until the object is gone, and `GET /api/v1/health/cleanup` reports the problem.
 - **The 1-day lifecycle rule is only a backup.** Nothing in the code relies on it or can see it. It covers what the
   database does not know: objects left after the database was lost, or saved by a worker that was frozen past the limit and

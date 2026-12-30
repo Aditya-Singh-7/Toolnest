@@ -29,7 +29,7 @@
 
 ## 5. Cloudflare R2
 - Start with local storage. Once that is stable, switch to a private bucket with a key limited to it, and a rule that deletes objects after 1 day.
-- Test upload, download, deletion, expiry, a wrong key and an R2 outage. This will be the first real R2 test.
+- Test upload, download, deletion, expiry, a wrong key and an R2 outage. A real bucket has so far been tested only from a Windows laptop, without PostgreSQL and Redis.
 
 ## 6. Backup, monitoring and cleanup
 - **Backup:** an encrypted database copy each night in a separate private bucket, kept for 7 days, with one practice restore. User PDFs are deliberately not backed up.

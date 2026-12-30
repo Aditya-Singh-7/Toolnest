@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.tools.base import Tool, ToolError, ToolLimits, ToolParameters
-from app.tools.pdf import is_signature, open_pdf, save_pdf
+from app.tools.pdf import is_signed, open_pdf, save_pdf
 
 if TYPE_CHECKING:
     import pikepdf
@@ -40,43 +40,6 @@ MAX_FILE_RATIO = 0.99
 
 class CompressParameters(ToolParameters):
     level: Literal["balanced", "small", "quality"] = "balanced"
-
-
-def _is_signed(pdf: "pikepdf.Pdf") -> bool:
-    """Whether the document has a digital signature, which any change to the file would break.
-
-    A signature is either an object of its own or stored directly inside its field. The field, in
-    turn, may be stored directly inside the form. A field that still awaits a signature is fine.
-    """
-    import pikepdf
-
-    dictionaries = pikepdf.Dictionary | pikepdf.Stream
-    for item in pdf.objects:
-        if not isinstance(item, dictionaries):
-            continue
-        if is_signature(item) or is_signature(item.get("/V")):
-            return True
-    # Fields and permissions that are not objects of their own.
-    waiting = [pdf.Root.get("/AcroForm")]
-    permissions = pdf.Root.get("/Perms")
-    if isinstance(permissions, pikepdf.Dictionary):
-        waiting += [value for _, value in permissions.items()]
-    seen = set()
-    while waiting:
-        item = waiting.pop()
-        if not isinstance(item, dictionaries):
-            continue
-        if item.is_indirect:
-            if item.objgen in seen:
-                continue
-            seen.add(item.objgen)
-        if is_signature(item) or is_signature(item.get("/V")):
-            return True
-        for key in ("/Fields", "/Kids"):
-            children = item.get(key)
-            if isinstance(children, pikepdf.Array):
-                waiting += list(children)
-    return False
 
 
 def _components(color_space: "pikepdf.Object | None") -> int:
@@ -154,7 +117,7 @@ def compress_pdf(
     malformed += (pikepdf.PdfError,)
     with open_pdf(source, limits) as pdf:
         # Before anything is changed.
-        if _is_signed(pdf):
+        if is_signed(pdf):
             raise ToolError("signed_document")
         photos, masks = [], set()
         for item in pdf.objects:

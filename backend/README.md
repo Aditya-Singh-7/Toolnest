@@ -432,7 +432,7 @@ yet.
 
 ## Current limitations
 
-- With a real Cloudflare R2 bucket, only `python -m app.storage` has been run. Retention and cleanup there are simulated.
+- Cloudflare R2 has been tested with a real bucket, but not yet together with PostgreSQL, Redis and Linux isolation.
 - Uploads are anonymous. Rate limits slow down one visitor, not someone with many addresses.
 - Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
 - An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
@@ -442,7 +442,7 @@ yet.
 
 ## Verification status
 
-As of 2026-12-29.
+As of 2026-12-30.
 
 - **Verified on real services:** [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52493347664) passed at commit `5b1a252` on Ubuntu with Python
   3.12, PostgreSQL 17 and Redis 7: 189 unit tests, 44 integration tests, and migrations applied, undone
@@ -456,10 +456,11 @@ As of 2026-12-29.
   tested locally, with SQLite and a Redis imitation.
 - **Compress PDF, the shared PDF engine and the completed R2 adapter:** tested with real
   PostgreSQL, Redis and isolation at `0ecdc89`. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md).
-- **Extract PDF Pages, Delete PDF Pages and the tests with large photos:** newer than that commit, and tested on Windows with
-  SQLite and a Redis imitation. The Actions page shows the result of the latest commit.
-- **Simulated:** R2, with stubbed responses and a small imitation of the service.
-- **Pending:** the whole workflow and cleanup with a real Cloudflare R2 bucket, and heavy load.
+- **Extract PDF Pages, Delete PDF Pages, the tests with large photos and the file cleanup:** tested the same way at `7c69009`
+  ([GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52601516317)).
+- **Cloudflare R2:** the whole workflow and cleanup passed with a real bucket and the real time limits, on Windows with SQLite and a
+  Redis imitation. See [PDF_PLATFORM.md](PDF_PLATFORM.md#cloudflare-r2). The automated tests use a simulated service.
+- **Pending:** R2 together with PostgreSQL and Redis on Linux, and heavy load. See [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md).
 - **Not suitable for public deployment yet:** the website's privacy text does not cover uploads.
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

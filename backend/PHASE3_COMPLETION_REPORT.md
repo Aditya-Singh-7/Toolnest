@@ -3,7 +3,8 @@
 Date: 2026-12-29. Branch: `backend-phase-2`. Not deployed.
 
 **Outcome:** Rotate PDF and the new Compress PDF run on one shared PDF engine, each with its own private pilot that is
-off by default. The Cloudflare R2 adapter is complete but **has never been used with a real bucket**.
+off by default. The Cloudflare R2 adapter is complete. It had not been used with a
+real bucket when this report was written; it has since, see [its status](PDF_PLATFORM.md#cloudflare-r2).
 [PDF_PLATFORM.md](PDF_PLATFORM.md) describes all three.
 
 ## What changed
@@ -60,7 +61,7 @@ as it is. [PDF_PLATFORM.md](PDF_PLATFORM.md) describes the tools.
 
 ## Pending
 
-- **Cloudflare R2:** the whole workflow and cleanup with `STORAGE_PROVIDER=r2`. `python -m app.storage` has since passed
-  with a real private bucket.
+- **Cloudflare R2:** together with PostgreSQL, Redis and Linux isolation. The whole workflow and cleanup have since passed with a real
+  bucket on Windows, see [PDF_PLATFORM.md](PDF_PLATFORM.md#cloudflare-r2).
 - Heavy load, and other browsers than Chrome.
 - Before any public use: the privacy text, and everything in [STAGING_PLAN.md](STAGING_PLAN.md).

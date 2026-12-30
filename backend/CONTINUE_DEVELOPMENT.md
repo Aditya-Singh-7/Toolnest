@@ -1,6 +1,6 @@
 # Continuing ToolNest development on another computer
 
-As of 2026-12-29. All work is on the branch `backend-phase-2`; `main` holds only the public website.
+As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only the public website.
 
 ## Where things stand
 
@@ -8,11 +8,13 @@ As of 2026-12-29. All work is on the branch `backend-phase-2`; `main` holds only
   All GitHub Actions checks passed at `974bed6`. See [PHASE2_COMPLETION_REPORT.md](PHASE2_COMPLETION_REPORT.md).
 - **Done:** a shared PDF engine, Compress PDF with its own private pilot, and the completed R2 adapter. All GitHub Actions
   checks passed at `0ecdc89`. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md) and [PDF_PLATFORM.md](PDF_PLATFORM.md).
-- **Done, tested on Windows:** Extract PDF Pages and Delete PDF Pages with private pilots, and tests with large photos.
-  Check the Actions page for the result on Linux.
+- **Done:** Extract PDF Pages and Delete PDF Pages with private pilots, tests with large photos, and the audit of file cleanup.
+  All GitHub Actions checks passed at `7c69009`.
+- **Done, on Windows with SQLite and a Redis imitation:** the whole workflow and cleanup with a real Cloudflare R2 bucket.
 - **Next:** approve [STAGING_PLAN.md](STAGING_PLAN.md) and answer the three decisions at its end. The first
   step is the Docker files and their test in GitHub Actions, which needs no server and costs nothing.
-- **Pending:** the whole workflow and cleanup with a real Cloudflare R2 bucket (only `python -m app.storage` has passed), a test under heavy load, and the website's privacy text.
+- **Pending:** R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
+  [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md) lists everything that is missing.
 
 ## Setting up
 
@@ -30,7 +32,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest tests/unit
 ```
 
-Expected on Windows: 16 pilot tests pass, and 491 unit tests pass with 2 skipped.
+Expected on Windows: 16 pilot tests pass, and 520 unit tests pass with 2 skipped.
 
 Git ignores local settings, so create them again where needed:
 

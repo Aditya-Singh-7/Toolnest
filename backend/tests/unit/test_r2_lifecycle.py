@@ -13,7 +13,7 @@ from sqlalchemy import func, select, update
 from app.core.logging import configure_logging
 from app.db.models import Job, StoredFile
 from app.services import jobs
-from app.storage.base import SETTLE_SECONDS
+from app.storage.base import SETTLE_SECONDS, StorageError
 from tests.conftest import DB_PASSWORD, HEALTH_TOKEN, REDIS_PASSWORD
 from tests.pipeline_cases import Crash
 from tests.unit.test_config import R2
@@ -211,6 +211,37 @@ def test_files_of_a_former_provider_are_reported(cloud, server, clock, read_logs
     with cloud.database.transaction() as session:
         session.execute(update(StoredFile).values(storage_provider="r2"))
     assert cloud.cleaner.run().succeeded and server.objects == {}
+
+
+def test_hanging_storage_does_not_hold_up_the_rest_of_cleanup(cloud, server, clock, monkeypatch):
+    """One deletion can then take 90 seconds, and hundreds may be due."""
+    for _ in range(5):
+        cloud.upload()
+    cloud.submit()
+    clock.set(HOUR)
+    with cloud.database.transaction() as session:
+        session.execute(
+            update(Job).values(
+                status="processing", started_at=clock.now, expires_at=clock.now + timedelta(hours=1)
+            )
+        )
+    elapsed, attempts = [0.0], []
+
+    def hang(key):
+        attempts.append(key)
+        elapsed[0] += 90
+        raise StorageError("timeout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.services.cleanup.time.monotonic", lambda: elapsed[0])
+        patch.setattr(cloud.storage, "delete", hang)
+        result = cloud.cleaner.run()
+        assert (len(attempts), result.files_failed, result.succeeded) == (2, 2, False)
+        clock.set(HOUR + 300)
+        assert cloud.cleaner.run().jobs_recovered == 1
+    # Afterwards nothing was forgotten.
+    assert cloud.cleaner.run().files_deleted == 5
+    assert len(server.objects) == 1
 
 
 @pytest.mark.parametrize("error", [None, RuntimeError("r2-secret-sentinel")], ids=["r2", "bug"])

@@ -91,6 +91,43 @@ def is_signature(value: object) -> bool:
     return isinstance(value, pikepdf.Dictionary | pikepdf.Stream) and "/ByteRange" in value
 
 
+def is_signed(pdf: "pikepdf.Pdf") -> bool:
+    """Whether the document has a digital signature, which any change to the file would break.
+
+    A signature is either an object of its own or stored directly inside its field. The field, in
+    turn, may be stored directly inside the form. A field that still awaits a signature is fine.
+    """
+    import pikepdf
+
+    dictionaries = pikepdf.Dictionary | pikepdf.Stream
+    for item in pdf.objects:
+        if not isinstance(item, dictionaries):
+            continue
+        if is_signature(item) or is_signature(item.get("/V")):
+            return True
+    # Fields and permissions that are not objects of their own.
+    waiting = [pdf.Root.get("/AcroForm")]
+    permissions = pdf.Root.get("/Perms")
+    if isinstance(permissions, pikepdf.Dictionary):
+        waiting += [value for _, value in permissions.items()]
+    seen = set()
+    while waiting:
+        item = waiting.pop()
+        if not isinstance(item, dictionaries):
+            continue
+        if item.is_indirect:
+            if item.objgen in seen:
+                continue
+            seen.add(item.objgen)
+        if is_signature(item) or is_signature(item.get("/V")):
+            return True
+        for key in ("/Fields", "/Kids"):
+            children = item.get(key)
+            if isinstance(children, pikepdf.Array):
+                waiting += list(children)
+    return False
+
+
 def save_pages(source: "pikepdf.Pdf", indexes: list[int], target: Path) -> None:
     """Save the given pages as a new document, with their bookmarks, links, layers and form fields.
 

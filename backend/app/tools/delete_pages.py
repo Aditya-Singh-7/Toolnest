@@ -1,4 +1,8 @@
-"""Make a new PDF without the selected pages. Nothing that was only on them stays in the file."""
+"""Make a new PDF without the selected pages.
+
+Their content, form fields and bookmarks do not stay in the file. This is still no redaction: see
+the exceptions in PDF_PLATFORM.md.
+"""
 
 from pathlib import Path
 

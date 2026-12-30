@@ -1,0 +1,104 @@
+# Deployment readiness
+
+**Status on 2026-12-30: not ready for public use. Ready to be packaged for a private staging server.** Nothing has been bought,
+set up or deployed. [STAGING_PLAN.md](STAGING_PLAN.md) has the plan and order of work; this page says what is proven and what is
+missing.
+
+## Evidence so far
+
+| Area | State |
+| --- | --- |
+| API, worker and cleanup with PostgreSQL 17 and Redis 7 | Tested in GitHub Actions at `7c69009` |
+| Isolation of PDF processing on Linux | Tested in GitHub Actions at `7c69009`; not yet inside a container |
+| Real Cloudflare R2, with the real 1-hour and 2-hour limits | Tested from a Windows laptop on 2026-12-29 and 30, with SQLite and a Redis imitation. Files were deleted within about 75 seconds of their limit, or once a late job had finished. [Details](PDF_PLATFORM.md#cloudflare-r2) |
+| R2 together with PostgreSQL and Redis on Linux | **Not tested** |
+| Heavy load, backup and restore, long operation | **Not tested** |
+
+## Blockers
+
+**Before staging**
+
+1. No Docker files or deployment scripts exist, only example systemd services.
+2. The escape tests must pass inside the container. Production mode refuses to start without isolation.
+
+**Before public use**
+
+1. **Privacy text.** The website says that files are not sent to our servers. That is true today, and would be false once a backend
+   tool is public. See [the draft](#privacy-text) below.
+2. **Backups.** None exist, and no restore has been practised.
+3. **Monitoring.** The checks exist, but nothing calls them. Nothing notices a stopped worker either: jobs would wait until they
+   expire. Add a check for the age of the oldest waiting job.
+4. **Abuse from many addresses.** Limits are per visitor. `MAX_STORED_BYTES` protects storage, but a few dozen addresses can
+   fill it and block everyone else.
+5. **The website's connection.** The pilots work only in local development and accept only a local API. Going public needs a
+   deliberate, reviewed change.
+6. **Dependencies.** Only direct Python packages are pinned, and nothing scans for vulnerabilities automatically.
+7. A load test, a security review by someone else, and a plan for changing passwords and handling incidents.
+
+## Server
+
+- 2 processor cores, 8 GB memory, about 100 GB disk, x86-64, Linux 6.2 or newer with Landlock. Ubuntu 24.04 fits.
+- Memory limits: worker 2.5 GB, API 512 MB, cleanup 256 MB, PostgreSQL 1 GB, Redis 256 MB: about 4.5 GB.
+
+## Packaging and services
+
+- One image for API, worker and cleanup, plus PostgreSQL 17, Redis 7 and Caddy. No root, read-only system, no extra privileges.
+- Run exactly **one API process per server** or accept that the limits on simultaneous uploads apply to each process. Several workers
+  are fine. Cleanup must always run; two at once are harmless.
+- Run migrations as a separate step before the update. There is one migration so far, and it can be undone.
+- PostgreSQL and Redis get no public ports. Redis must refuse new data when full (`noeviction`), and save to disk. Losing Redis is
+  survivable: waiting jobs are sent again from the database.
+
+## HTTPS and reverse proxy
+
+- Only the proxy is public. The API listens on an internal address.
+- Rate limits depend on the visitor's address. uvicorn trusts the forwarded address only from `127.0.0.1` by default; in containers set
+  `--forwarded-allow-ips` to the proxy's address, **never to `*`**. Test that two visitors get separate limits.
+- The proxy must allow uploads of 26 MB that take up to 2 minutes, and must not store requests or responses.
+
+## Settings and secrets
+
+- Required: `ENVIRONMENT=production`, `DATABASE_URL`, `REDIS_URL`, `HEALTH_TOKEN`, `CORS_ORIGINS` (https only), `STORAGE_PROVIDER=r2` and the
+  four `R2_` values. [.env.example](.env.example) lists the rest.
+- Create new values for the server. Use a separate bucket and key for development, staging and production.
+- Keep them in one file that only root can read, never in the image or in Git.
+
+## Cloudflare R2
+
+- Private bucket, no public address, key limited to the bucket, and the 1-day lifecycle rule as a backup.
+- The worker needs outgoing access to R2: remove the two `IPAddress` lines from the example service.
+
+## Monitoring and backups
+
+- Every 5 minutes: `/api/v1/health/database`, `/redis`, `/storage` and `/cleanup`, free disk space, and the age of the oldest waiting job.
+- Every night: an encrypted database copy in another private bucket, kept 7 days. Practise a restore before launch.
+- Never back up user files. Turn off server snapshots, or make sure that no user files are on the disk.
+
+## Costs
+
+Checked on 2026-12-30. Confirm at checkout.
+
+| Item | Expected |
+| --- | --- |
+| Server, for example Hostinger KVM 2 | about $9 a month at first, $15 after renewal, before tax |
+| R2 storage | $0. The app stores at most 5 GiB, below the free 10 GB; more costs $0.015 per GB and month |
+| R2 requests | $0 at first. Free each month: 1 million writes and 10 million reads. Then $4.50 and $0.36 per million |
+| R2 downloads | Free |
+
+**Billing risks:** a job needs 2 writes and about 3 reads, so the free writes last for about 500,000 jobs a month. The app limits storage but
+not the total number of requests, and objects it lost track of do not count towards its limit; the lifecycle rule removes those after a day. Do not
+raise `MAX_STORED_BYTES` above 9 GB without expecting a bill, use Standard storage only, and set a usage notification in the Cloudflare dashboard.
+
+## Privacy text
+
+A draft for the day a backend tool becomes public. **Not published. Have it checked for the countries you serve.**
+
+> Most ToolNest tools work inside your browser and do not upload your files. Tools marked "Processed on our server" are different. When you start one,
+> your file is sent over an encrypted connection to our server and stored with Cloudflare R2. It is used only to make your result. Uploads are deleted
+> about 1 hour after they arrive, results about 1 hour after they are made, and nothing is offered for longer than 2 hours after the upload.
+> You can delete a result earlier. Deletion can take a few minutes. File names are erased together with the file; technical records without names
+> or contents are kept for about 7 days. Your address is used in scrambled form for up to an hour to prevent abuse. Do not upload documents that you are not
+> allowed to share.
+
+The Terms, the About page and each tool's own text make the same "in your browser" promise and need the same change. Name the server company too,
+and give a contact for questions and abuse.

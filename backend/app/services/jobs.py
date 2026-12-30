@@ -166,7 +166,9 @@ def delete_job(session: Session, job: Job) -> None:
     # A worker that is still running finds its job failed and discards the result.
     for source in ACTIVE:
         transition(session, job.id, source, "failed", error_code="deleted", completed_at=now)
-    file_ids = [job.output_file_id] if job.output_file_id else []
+    # Read again, now that the job is locked: a worker may have completed it since it was loaded.
+    output_id = session.scalar(select(Job.output_file_id).where(Job.id == job.id))
+    file_ids = [output_id] if output_id else []
     shared = session.scalar(
         select(Job.id)
         .where(Job.input_file_id == job.input_file_id, Job.id != job.id, Job.deleted_at.is_(None))
