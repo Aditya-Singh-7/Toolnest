@@ -226,5 +226,5 @@ test, not on attack attempts.
 
 ## Not covered yet
 
-Backups and a practised restore, monitoring (a worker that hangs without crashing goes unnoticed), automatic updates of the server, load tests, and R2 with real keys
+Backups and a practised restore, monitoring (the checks exist, but nothing calls them), automatic updates of the server, load tests, and R2 with real keys
 inside containers. See [DEPLOYMENT_READINESS.md](../backend/DEPLOYMENT_READINESS.md).

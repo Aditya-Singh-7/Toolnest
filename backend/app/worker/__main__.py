@@ -17,8 +17,13 @@ from app.worker.runner import JobRunner
 logger = logging.getLogger("app.worker")
 
 
+# The longest pause between two looks at an idle queue. It adds directly to every visitor's wait,
+# and each look is only a small request to Redis.
+POLL_MS = 100
+
+
 def create_worker(
-    settings: Settings, queue: JobQueue, runner: JobRunner, *, poll_ms: int = 1000
+    settings: Settings, queue: JobQueue, runner: JobRunner, *, poll_ms: int = POLL_MS
 ) -> dramatiq.Worker:
     dramatiq.actor(runner.run, broker=queue.broker, actor_name=ACTOR_NAME, queue_name=QUEUE_NAME)
     return dramatiq.Worker(

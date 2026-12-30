@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 DIAGNOSTICS = [f"/api/v1/health/{name}" for name in ("database", "redis", "storage")]
 CLEANUP = "/api/v1/health/cleanup"
+QUEUE = "/api/v1/health/queue"
 
 
 def test_liveness_is_public_and_checks_no_dependencies(app, client):
@@ -21,7 +22,7 @@ def test_liveness_is_public_and_checks_no_dependencies(app, client):
     app.state.redis.ping.assert_not_called()
 
 
-@pytest.mark.parametrize("path", [*DIAGNOSTICS, CLEANUP])
+@pytest.mark.parametrize("path", [*DIAGNOSTICS, CLEANUP, QUEUE])
 @pytest.mark.parametrize("headers", [{}, {"X-Health-Token": "wrong"}, {"X-Health-Token": b"\xff"}])
 def test_diagnostics_require_the_token(app, client, path, headers):
     response = client.get(path, headers=headers)

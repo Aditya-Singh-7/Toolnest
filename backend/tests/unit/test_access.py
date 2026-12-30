@@ -20,7 +20,8 @@ PUBLIC = {
     ("GET", "/openapi.json"),
 }
 DIAGNOSTICS = {
-    ("GET", f"/api/v1/health/{name}") for name in ("database", "redis", "storage", "cleanup")
+    ("GET", f"/api/v1/health/{name}")
+    for name in ("database", "redis", "storage", "cleanup", "queue")
 }
 JOB = "/api/v1/jobs/{job_id}"
 OWNED = {("POST", "/api/v1/jobs"), ("GET", JOB), ("GET", f"{JOB}/download"), ("DELETE", JOB)}

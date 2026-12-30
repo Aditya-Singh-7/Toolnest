@@ -16,7 +16,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Job, StoredFile, utcnow
-from app.services import jobs
+from app.services import cleanup, jobs
 from app.services.files import store_upload
 from app.storage.base import StorageError
 from tests.support import make_pdf, make_photo_pdf, read_pages
@@ -651,3 +651,73 @@ def test_database_rejects_duplicate_live_jobs_and_missing_files(pipeline):
         session.add(Job(**copy))
     with pytest.raises(IntegrityError), pipeline.database.transaction() as session:
         session.add(Job(**copy | {"dedupe_key": "other", "input_file_id": jobs.UUID(int=1)}))
+
+
+def check_queue(pipeline) -> tuple[int, object]:
+    """The status of the queue diagnostic, and the number of waiting jobs or the error code."""
+    token = {"X-Health-Token": pipeline.settings.health_token.get_secret_value()}
+    response = pipeline.client.get("/api/v1/health/queue", headers=token)
+    body = response.json()
+    found = body["data"]["waiting_jobs"] if body["success"] else body["error"]["code"]
+    return response.status_code, found
+
+
+def test_queue_diagnostic_notices_jobs_that_no_worker_takes(pipeline):
+    def change(**values: object) -> None:
+        with pipeline.database.transaction() as session:
+            session.execute(update(Job).values(**values))
+
+    now, limit = utcnow(), pipeline.settings.queue_max_wait_seconds
+    long_ago = now - timedelta(seconds=limit + 5)
+    assert check_queue(pipeline) == (200, 0)
+    job_id, headers = pipeline.submit()
+    assert check_queue(pipeline) == (200, 1)
+    change(ready_at=now - timedelta(seconds=limit - 30))
+    assert check_queue(pipeline) == (200, 1)
+    change(ready_at=long_ago)
+    assert check_queue(pipeline) == (503, "queue_overdue")
+    # Jobs from before the column existed.
+    change(ready_at=None)
+    assert check_queue(pipeline) == (200, 1)
+    change(queued_at=long_ago)
+    assert check_queue(pipeline) == (503, "queue_overdue")
+    with pipeline.worker():
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+    assert check_queue(pipeline) == (200, 0)
+
+
+@pytest.mark.parametrize("retried", [False, True])
+def test_queue_diagnostic_keeps_failing_while_cleanup_sends_a_job_again(
+    pipeline, monkeypatch, retried
+):
+    start = utcnow()
+    clock = [start]
+    for module in (jobs, cleanup):
+        monkeypatch.setattr(module, "utcnow", lambda: clock[0])
+    monkeypatch.setattr(jobs, "RETRY_DELAYS_SECONDS", (90,))
+    job_id, headers = pipeline.submit()
+    due = 0
+    if retried:
+        # Long ago for a first attempt, but the wait of a retry counts from when it is due.
+        clock[0] = start = start + timedelta(minutes=10)
+        with pipeline.database.transaction() as session:
+            lost = jobs.claim_job(session, jobs.UUID(job_id))
+            assert jobs.fail_job(session, lost.id, lost.attempt, "worker_lost", max_retries=2) == 90
+        assert check_queue(pipeline) == (200, 0)
+        due = 90
+
+    # No worker runs, and cleanup runs every minute.
+    failing, sent_again = [], []
+    for second in range(due + 1, due + 1202, 60):
+        clock[0] = start + timedelta(seconds=second)
+        if pipeline.cleaner.run().jobs_requeued:
+            sent_again.append(second - due)
+        if check_queue(pipeline) == (503, "queue_overdue"):
+            failing.append(second - due)
+    # From the limit of 3 minutes on without a gap, although the job is sent every 6 minutes.
+    assert failing == list(range(181, 1202, 60))
+    assert sent_again == [301, 661, 1021]
+
+    with pipeline.worker():
+        assert pipeline.wait(job_id, headers)["status"] == "completed"
+    assert check_queue(pipeline) == (200, 0)

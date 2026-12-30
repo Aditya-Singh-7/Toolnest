@@ -185,6 +185,9 @@ Have monitoring call `GET /api/v1/health/cleanup`. It gives 503 `cleanup_overdue
 for `CLEANUP_MAX_AGE_SECONDS` (10 minutes): the process has stopped, a step fails, or a file cannot be
 deleted, also because it is in storage that is no longer configured. Access to expired files ends on time even then, but the files stay on disk.
 
+Also call `GET /api/v1/health/queue`. It gives 503 `queue_overdue` if a job has waited longer than `QUEUE_MAX_WAIT_SECONDS`
+(3 minutes) for a worker: the worker has stopped, hangs or cannot keep up. A stopped worker shows only once a job is waiting.
+
 Production-style API command:
 
 ```bash
@@ -200,6 +203,7 @@ Outside production, interactive docs are at http://127.0.0.1:8000/docs.
 | `GET /api/v1/health/redis` | `X-Health-Token` | Redis connectivity |
 | `GET /api/v1/health/storage` | `X-Health-Token` | The disk or R2 bucket can be reached |
 | `GET /api/v1/health/cleanup` | `X-Health-Token` | Cleanup succeeded recently |
+| `GET /api/v1/health/queue` | `X-Health-Token` | No job has waited too long for a worker |
 | `POST /api/v1/files/upload` | Public | Upload a PDF; returns its ID and access token |
 | `POST /api/v1/jobs` | `X-Access-Token` | Create a job |
 | `GET /api/v1/jobs/{job_id}` | `X-Access-Token` | Status, progress and failure reason |

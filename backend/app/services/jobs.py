@@ -133,6 +133,7 @@ def create_job(
         input_file_id=stored.id,
         created_at=now,
         queued_at=now,
+        ready_at=now,
         # The upload keeps its own expiry; cleanup spares it while a job still needs it.
         expires_at=result_expiry(settings, stored.created_at, now),
     )
@@ -228,6 +229,21 @@ def claim_job(session: Session, job_id: UUID) -> ClaimedJob | None:
     )
 
 
+def count_waiting(session: Session, longer_than_seconds: int = 0) -> int:
+    """Jobs that no worker has taken, although they have been ready for this long."""
+    ready_before = utcnow() - timedelta(seconds=longer_than_seconds)
+    return session.scalar(
+        select(func.count())
+        .select_from(Job)
+        .where(
+            Job.status == "queued",
+            # Not queued_at alone: cleanup renews it when it sends a job again, which would hide a
+            # worker that has stopped. Only jobs from before ready_at existed need it.
+            func.coalesce(Job.ready_at, Job.queued_at) <= ready_before,
+        )
+    )
+
+
 def set_progress(session: Session, claimed: ClaimedJob, progress: int) -> None:
     session.execute(
         update(Job)
@@ -277,6 +293,7 @@ def fail_job(
     if not failed or attempt >= max_retries:
         return None
     delay = RETRY_DELAYS_SECONDS[min(attempt, len(RETRY_DELAYS_SECONDS) - 1)]
+    due = now + timedelta(seconds=delay)
     transition(
         session,
         job_id,
@@ -286,6 +303,7 @@ def fail_job(
         progress=0,
         started_at=None,
         completed_at=None,
-        queued_at=now + timedelta(seconds=delay),
+        queued_at=due,
+        ready_at=due,
     )
     return delay

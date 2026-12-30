@@ -217,7 +217,7 @@ for name in sys.argv[1:]:
 
 
 def pipeline(web: Web, options: argparse.Namespace) -> None:
-    services = ("database", "redis", "storage", "cleanup")
+    services = ("database", "redis", "storage", "cleanup", "queue")
 
     def diagnose() -> dict[str, str]:
         return dict(line.split() for line in inside("api", "python", "-c", DIAGNOSTICS, *services).splitlines())

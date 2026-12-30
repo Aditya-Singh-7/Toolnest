@@ -7,10 +7,18 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.api.deps import DatabaseDep, RedisDep, SettingsDep, StorageDep, require_health_token
+from app.api.deps import (
+    DatabaseDep,
+    RedisDep,
+    SessionDep,
+    SettingsDep,
+    StorageDep,
+    require_health_token,
+)
 from app.core.errors import AppError
 from app.core.responses import ErrorResponse, SuccessResponse
 from app.services.heartbeat import seconds_since_cleanup
+from app.services.jobs import count_waiting
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -25,6 +33,10 @@ class DependencyStatus(Liveness):
 
 class CleanupStatus(Liveness):
     seconds_since_success: int
+
+
+class QueueStatus(Liveness):
+    waiting_jobs: int
 
 
 _diagnostic_options = {
@@ -71,3 +83,11 @@ def cleanup_health(redis: RedisDep, settings: SettingsDep) -> SuccessResponse[Cl
     if age is None or age > settings.cleanup_max_age_seconds:
         raise AppError(503, "cleanup_overdue", "Cleanup has not succeeded recently")
     return SuccessResponse(data=CleanupStatus(seconds_since_success=age))
+
+
+@router.get("/queue", **_diagnostic_options)
+def queue_health(session: SessionDep, settings: SettingsDep) -> SuccessResponse[QueueStatus]:
+    """Fails if jobs wait too long: the worker has stopped, hangs or cannot keep up."""
+    if count_waiting(session, settings.queue_max_wait_seconds):
+        raise AppError(503, "queue_overdue", "Jobs are waiting too long for a worker")
+    return SuccessResponse(data=QueueStatus(waiting_jobs=count_waiting(session)))

@@ -29,8 +29,7 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 1. **Privacy text.** The website says that files are not sent to our servers. That is true today, and would be false once a backend
    tool is public. See [the draft](#privacy-text) below.
 2. **Backups.** None exist, and no restore has been practised.
-3. **Monitoring.** The checks exist, but nothing calls them. Nothing notices a stopped worker either: jobs would wait until they
-   expire. Add a check for the age of the oldest waiting job.
+3. **Monitoring.** The checks exist, including one for a stopped worker (`/api/v1/health/queue`), but nothing calls them.
 4. **Abuse from many addresses.** Limits are per visitor. `MAX_STORED_BYTES` protects storage, but a few dozen addresses can
    fill it and block everyone else.
 5. **The website's connection.** The pilots work only in local development and accept only a local API. Going public needs a
@@ -50,7 +49,7 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 - One image for API, worker and cleanup, plus PostgreSQL 17, Redis 7 and Caddy. No root, read-only system, no extra privileges.
 - Run exactly **one API process per server** or accept that the limits on simultaneous uploads apply to each process. Several workers
   are fine. Cleanup must always run; two at once are harmless.
-- Run migrations as a separate step before the update. There is one migration so far, and it can be undone.
+- Run migrations as a separate step before the update. There are two so far, and both can be undone.
 - PostgreSQL and Redis get no public ports. Redis must refuse new data when full (`noeviction`), and save to disk. Losing Redis is
   survivable: waiting jobs are sent again from the database.
 
@@ -76,7 +75,7 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 
 ## Monitoring and backups
 
-- Every 5 minutes: `/api/v1/health/database`, `/redis`, `/storage` and `/cleanup`, free disk space, and the age of the oldest waiting job.
+- Every 5 minutes: `/api/v1/health/database`, `/redis`, `/storage`, `/cleanup` and `/queue`, and free disk space.
 - Every night: an encrypted database copy in another private bucket, kept 7 days. Practise a restore before launch.
 - Never back up user files. Turn off server snapshots, or make sure that no user files are on the disk.
 

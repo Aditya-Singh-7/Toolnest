@@ -3,6 +3,9 @@
 
 FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS system
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
+# The official image leaves out Python's compiled standard library. The containers are read-only and
+# cannot store it, so every PDF job, a process of its own, would spend 0.3 seconds compiling it again.
+RUN python -m compileall -q -x site-packages /usr/local/lib/python3.12
 
 
 FROM system AS base

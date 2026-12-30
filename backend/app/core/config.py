@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     metadata_retention_seconds: int = Field(default=604_800, ge=0)
     # The cleanup diagnostic reports a problem if the last success is older than this
     cleanup_max_age_seconds: int = Field(default=600, ge=60)
+    # The queue diagnostic reports a problem if a job has waited longer than this for a worker
+    queue_max_wait_seconds: int = Field(default=180, ge=10)
 
     # Jobs and workers
     max_active_jobs: int = Field(default=100, ge=1)

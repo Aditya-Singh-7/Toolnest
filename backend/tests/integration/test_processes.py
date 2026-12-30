@@ -114,8 +114,9 @@ def test_jobs_survive_a_killed_worker(pipeline, start, monkeypatch):  # noqa: F8
     worker.wait()
     assert set(statuses()) != {"completed"}, "the worker was killed too late to test recovery"
 
-    # Jobs it had started pass their time limit before cleanup takes them back.
-    time.sleep(pipeline.settings.job_timeout_seconds + 1)
+    # Jobs it had started pass their time limit before cleanup takes them back. The margin covers
+    # corrections of the system clock, which moves back by up to 2 seconds under WSL.
+    time.sleep(pipeline.settings.job_timeout_seconds + 5)
     pipeline.cleaner.run()
     start("app.worker")
     wait_until(lambda found: set(found) == {"completed"}, 60)
