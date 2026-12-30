@@ -10,6 +10,8 @@ import os
 import stat
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,12 @@ from app.tools.base import RESULT_NAME, ToolError, ToolLimits
 _PASSED_VARIABLES = ("PATH", "SYSTEMROOT", "LANG", "LC_ALL")
 COMMAND = [sys.executable, "-P", "-m", "app.tools"]
 _MAX_RESULT_BYTES = 1000
+# How often a running job asks whether its result is still wanted.
+CANCEL_CHECK_SECONDS = 1.0
+
+
+class Cancelled(Exception):
+    """The result is no longer wanted, so the process was stopped."""
 
 
 def is_plain_file(path: Path) -> bool:
@@ -33,9 +41,14 @@ def is_plain_file(path: Path) -> bool:
 
 
 def run_tool(
-    settings: Settings, tool: str, parameters: dict[str, Any], source: Path, target: Path
+    settings: Settings,
+    tool: str,
+    parameters: dict[str, Any],
+    source: Path,
+    target: Path,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Process source into target. Raises ToolError if it cannot be done."""
+    """Process source into target. Raises ToolError if it cannot be done, or Cancelled."""
     directory = target.parent
     result = directory / RESULT_NAME
     # The process may only write to files that exist, so it cannot fill the disk with others.
@@ -62,20 +75,33 @@ def run_tool(
         if sys.platform == "win32"
         else {"start_new_session": True}
     )
-    try:
-        subprocess.run(  # noqa: S603
-            COMMAND,
-            input=json.dumps(request).encode(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            cwd=directory,
-            env=environment,
-            timeout=settings.job_timeout_seconds,
-            check=False,
-            **group,
-        )
-    except subprocess.TimeoutExpired:
-        raise ToolError("processing_timeout") from None
+    message: bytes | None = json.dumps(request).encode()
+    deadline = time.monotonic() + settings.job_timeout_seconds
+    with subprocess.Popen(  # noqa: S603
+        COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=directory,
+        env=environment,
+        **group,
+    ) as process:
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise ToolError("processing_timeout")
+                try:
+                    process.communicate(message, timeout=min(left, CANCEL_CHECK_SECONDS))
+                    break
+                except subprocess.TimeoutExpired:
+                    message = None  # It may be passed only once.
+                    if cancelled():
+                        raise Cancelled from None
+        except BaseException:
+            # Leaving the block then waits until the process has ended.
+            process.kill()
+            raise
 
     if not is_plain_file(target) or not is_plain_file(result):
         raise ToolError("processing_failed")

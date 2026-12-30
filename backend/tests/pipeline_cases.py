@@ -7,18 +7,21 @@ process and local storage.
 
 import io
 import os
+import sys
 import threading
+import time
 from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.db.models import Job, StoredFile, utcnow
 from app.services import cleanup, jobs
 from app.services.files import store_upload
 from app.storage.base import StorageError
+from app.worker import sandbox
 from tests.support import make_pdf, make_photo_pdf, read_pages
 
 
@@ -442,6 +445,41 @@ def test_result_of_a_job_deleted_while_running_is_discarded(pipeline, monkeypatc
     assert pipeline.cleaner.run().files_deleted == 2
 
 
+def test_deleting_a_running_job_stops_its_process(pipeline, monkeypatch):
+    # A stand-in for a slow document. Without being stopped it would hold the worker for a minute.
+    endless = "import pathlib, time; pathlib.Path('started').touch(); time.sleep(50)"
+    monkeypatch.setattr(sandbox, "COMMAND", [sys.executable, "-c", endless])
+    job_id, headers = pipeline.submit()
+    running = threading.Thread(target=pipeline.runner.run, args=(job_id,))
+    running.start()
+    deadline = time.monotonic() + 20
+    while not list(pipeline.settings.work_dir.glob("*/started")):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert pipeline.status(job_id, headers)["status"] == "processing"
+    assert pipeline.client.delete(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 204
+    running.join(10)
+    stopped = not running.is_alive()
+    running.join()
+    assert stopped
+    assert list(pipeline.settings.work_dir.iterdir()) == []
+    with pipeline.database.transaction() as session:
+        job = session.scalar(select(Job))
+        assert (job.status, job.error_code, job.retry_count) == ("failed", "deleted", 0)
+    assert pipeline.cleaner.run().files_deleted == 1
+
+
+def test_running_job_survives_when_the_database_cannot_be_asked(pipeline, monkeypatch):
+    def down(*_):
+        raise OperationalError("SELECT", {}, Exception("down"))
+
+    monkeypatch.setattr(sandbox, "CANCEL_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(jobs, "is_current", down)
+    job_id, headers = pipeline.submit()
+    pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "completed"
+
+
 def test_job_that_completes_while_it_is_being_deleted_leaves_no_result(pipeline, monkeypatch):
     job_id, headers = pipeline.submit()
     real_get = jobs.get_job
@@ -555,7 +593,7 @@ def test_results_never_outlive_the_maximum_lifetime(pipeline):
 def test_result_finished_after_the_maximum_lifetime_is_not_offered(pipeline):
     file_id, headers = upload(pipeline)
     job_id = pipeline.create(file_id, headers).json()["data"]["job_id"]
-    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 1, remaining=-1)
+    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 60, remaining=-60)
     pipeline.runner.run(job_id)
     assert pipeline.download(job_id, headers).status_code == 404
     assert pipeline.cleaner.run().files_deleted == 2
@@ -566,7 +604,7 @@ def test_result_finished_after_the_maximum_lifetime_is_not_offered(pipeline):
 def test_maximum_lifetime_ends_while_a_result_is_saved(pipeline, monkeypatch, cleaned):
     """Cleanup must not forget a file that arrives only after it has looked."""
     job_id, headers = pipeline.submit()
-    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 1, remaining=-1)
+    age_file(pipeline, age=pipeline.settings.file_max_lifetime_seconds + 60, remaining=-60)
     real_save = pipeline.storage.save
 
     def clean_then_save(*args):

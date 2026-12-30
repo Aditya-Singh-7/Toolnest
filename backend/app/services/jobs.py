@@ -164,7 +164,7 @@ def delete_job(session: Session, job: Job) -> None:
     session.execute(
         update(Job).where(Job.id == job.id, Job.deleted_at.is_(None)).values(deleted_at=now)
     )
-    # A worker that is still running finds its job failed and discards the result.
+    # A worker that is still running finds its job failed, stops and discards any result.
     for source in ACTIVE:
         transition(session, job.id, source, "failed", error_code="deleted", completed_at=now)
     # Read again, now that the job is locked: a worker may have completed it since it was loaded.
@@ -242,6 +242,14 @@ def count_waiting(session: Session, longer_than_seconds: int = 0) -> int:
             func.coalesce(Job.ready_at, Job.queued_at) <= ready_before,
         )
     )
+
+
+def is_current(session: Session, claimed: ClaimedJob) -> bool:
+    """Whether this attempt may still deliver a result."""
+    found = select(Job.id).where(
+        Job.id == claimed.id, Job.status == "processing", Job.retry_count == claimed.attempt
+    )
+    return session.scalar(found) is not None
 
 
 def set_progress(session: Session, claimed: ClaimedJob, progress: int) -> None:

@@ -5,7 +5,6 @@ that does not work fails the test without endangering the machine.
 """
 
 import io
-import json
 import signal
 import subprocess
 import sys
@@ -107,18 +106,19 @@ def test_photo_that_needs_too_much_memory_is_left_alone(pipeline, start):  # noq
 LIMITED = """
 import json, sys
 from app.tools.__main__ import _apply_limits
-_apply_limits(json.load(sys.stdin))
+_apply_limits(json.load(sys.stdin) | {changes})
 """
-ALLOCATE = LIMITED + "blocks = [bytearray(2**24) for _ in range(70)]"
-SPIN = LIMITED + "while True: pass"
+ALLOCATE = LIMITED.format(changes={}) + "blocks = [bytearray(2**24) for _ in range(70)]"
+# Normally above the time limit, which would end the child first.
+SPIN = LIMITED.format(changes={"cpu_seconds": 1}) + "while True: pass"
 
 
 @pytest.mark.parametrize(
-    ("code", "cpu_seconds", "exit_codes"),
+    ("code", "exit_codes"),
     [
         # Python reports a refused allocation as MemoryError and exits.
-        (ALLOCATE, None, {1}),
-        (SPIN, 1, {-getattr(signal, "SIGXCPU", 0), -getattr(signal, "SIGKILL", 0)}),
+        (ALLOCATE, {1}),
+        (SPIN, {-getattr(signal, "SIGXCPU", 0), -getattr(signal, "SIGKILL", 0)}),
     ],
     ids=["memory", "cpu"],
 )
@@ -126,25 +126,21 @@ def test_child_over_its_limit_is_stopped(
     pipeline,  # noqa: F811
     monkeypatch,
     code,
-    cpu_seconds,
     exit_codes,
 ):
     """A stand-in for a tool gone wrong. The limits and the handling of the failure are real."""
     pipeline.settings.job_memory_limit_mb = MEMORY_MB
-    real_run, finished = subprocess.run, []
+    real_popen, started = subprocess.Popen, []
 
-    def run_instead(command, **options):
-        if cpu_seconds:
-            # Normally above the time limit, which would end the child first.
-            request = json.loads(options["input"]) | {"cpu_seconds": cpu_seconds}
-            options["input"] = json.dumps(request).encode()
-        finished.append(real_run([sys.executable, "-P", "-c", code], **options))
+    def run_instead(_, **options):
+        started.append(real_popen([sys.executable, "-P", "-c", code], **options))
+        return started[0]
 
     hostile, headers = pipeline.submit()
-    monkeypatch.setattr("app.worker.sandbox.subprocess.run", run_instead)
+    monkeypatch.setattr("app.worker.sandbox.subprocess.Popen", run_instead)
     pipeline.runner.run(hostile)
     monkeypatch.undo()
-    assert finished[0].returncode in exit_codes
+    assert started[0].returncode in exit_codes
     assert pipeline.status(hostile, headers)["error"]["code"] == "processing_failed"
     assert list(pipeline.settings.work_dir.iterdir()) == []
 

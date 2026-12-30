@@ -36,7 +36,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest tests/unit
 ```
 
-Expected on Windows: 16 pilot tests pass, and 527 unit tests pass with 2 skipped.
+Expected on Windows: 16 pilot tests pass, and 529 unit tests pass with 2 skipped.
 
 Git ignores local settings, so create them again where needed:
 

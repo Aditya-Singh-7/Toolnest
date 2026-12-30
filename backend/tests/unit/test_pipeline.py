@@ -199,18 +199,13 @@ def test_job_survives_redis_being_down(pipeline, monkeypatch):
 
 
 def test_processing_timeout_kills_the_child(make_pipeline, monkeypatch, tmp_path):
-    import subprocess
     import sys
     import time
 
-    real_run = subprocess.run
-
-    def slow_run(command, **options):
-        return real_run([sys.executable, "-c", "import time; time.sleep(30)"], **options)
-
     with make_pipeline(job_timeout_seconds=1) as pipeline:
         job_id, headers = pipeline.submit()
-        monkeypatch.setattr("app.worker.sandbox.subprocess.run", slow_run)
+        slow = [sys.executable, "-c", "import time; time.sleep(30)"]
+        monkeypatch.setattr("app.worker.sandbox.COMMAND", slow)
         started = time.monotonic()
         pipeline.runner.run(job_id)
         assert time.monotonic() - started < 10
@@ -222,15 +217,15 @@ def test_child_process_receives_no_credentials(pipeline, monkeypatch):
     import subprocess
 
     seen = {}
-    real_run = subprocess.run
+    real_popen = subprocess.Popen
 
     def spy(command, **options):
         seen.update(options)
-        return real_run(command, **options)
+        return real_popen(command, **options)
 
     monkeypatch.setenv("DATABASE_URL", "secret")
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "secret")
-    monkeypatch.setattr("app.worker.sandbox.subprocess.run", spy)
+    monkeypatch.setattr("app.worker.sandbox.subprocess.Popen", spy)
     job_id, _ = pipeline.submit()
     pipeline.runner.run(job_id)
     assert "secret" not in str(seen["env"])

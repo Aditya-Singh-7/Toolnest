@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -22,7 +23,7 @@ from app.storage.base import CHUNK_SIZE, SETTLE_SECONDS, ObjectMissingError, Sto
 from app.tools.base import ToolError
 from app.tools.registry import TOOLS
 from app.worker.queue import JobQueue
-from app.worker.sandbox import run_tool
+from app.worker.sandbox import Cancelled, run_tool
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ class JobRunner:
         logger.info("Job started", extra={"fields": fields})
         try:
             completed = self._process(claimed)
+        except Cancelled:
+            logger.info("Job stopped", extra={"fields": fields})
         except ToolError as exc:
             code = exc.code if exc.code in FAILURE_MESSAGES else "processing_failed"
             self._fail(claimed, code, fields, retry=False)
@@ -87,6 +90,15 @@ class JobRunner:
         with self._database.transaction() as session:
             jobs.set_progress(session, claimed, value)
 
+    def _is_unwanted(self, claimed: jobs.ClaimedJob) -> bool:
+        """Whether the job was deleted, or taken over by a newer attempt."""
+        try:
+            with self._database.transaction() as session:
+                return not jobs.is_current(session, claimed)
+        except SQLAlchemyError:
+            # Not known, so the work goes on. Storing the result checks again.
+            return False
+
     def _process(self, claimed: jobs.ClaimedJob) -> bool:
         tool = TOOLS.get(claimed.tool)
         if tool is None:
@@ -108,7 +120,14 @@ class JobRunner:
                 stream.close()
             self._progress(claimed, 30)
 
-            run_tool(self._settings, claimed.tool, claimed.parameters, source, target)
+            run_tool(
+                self._settings,
+                claimed.tool,
+                claimed.parameters,
+                source,
+                target,
+                cancelled=lambda: self._is_unwanted(claimed),
+            )
             self._check_output(target, tool.output_type)
             self._progress(claimed, 80)
             return self._store_output(claimed, target)
