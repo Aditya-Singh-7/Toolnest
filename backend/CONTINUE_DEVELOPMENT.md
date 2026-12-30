@@ -11,11 +11,11 @@ As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only
 - **Done:** Extract PDF Pages and Delete PDF Pages with private pilots, tests with large photos, and the audit of file cleanup.
   All GitHub Actions checks passed at `7c69009`.
 - **Done, on Windows with SQLite and a Redis imitation:** the whole workflow and cleanup with a real Cloudflare R2 bucket.
-- **Written, not tested in containers:** the Docker setup in [../deploy/](../deploy/README.md), with lock files and the workflow
-  `docker-tests.yml`. It was written on a computer without Docker.
-- **Next:** push, and get `docker-tests.yml` to pass without loosening any restriction. Then answer the three decisions at the end of
-  [STAGING_PLAN.md](STAGING_PLAN.md).
-- **Pending:** R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
+- **Done:** the Docker setup in [../deploy/](../deploy/README.md), with lock files and the workflow `docker-tests.yml`. All GitHub Actions
+  checks passed at `d4f2ae9`, including the escape attempts inside the container.
+- **Next:** answer the three decisions at the end of [STAGING_PLAN.md](STAGING_PLAN.md), and review the
+  [known vulnerabilities](../deploy/README.md#known-vulnerabilities) of the image.
+- **Pending:** real R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
   [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md) lists everything that is missing.
 
 ## Setting up

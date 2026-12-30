@@ -1,6 +1,6 @@
 # ToolNest private staging environment
 
-**Status on 2026-12-30:** the Docker files of step 1 in section 7 are written, but their tests have not run yet. The server and everything after it still wait for approval.
+**Status on 2026-12-30:** step 1 in section 7 is done: the Docker files are written, and all their tests passed in GitHub Actions at `d4f2ae9`. The server and everything after it still wait for approval.
 Nothing has been bought, set up or deployed.
 
 **Goal:** run the backend on one private server, reachable only by you, to test it under real conditions. The public site, `main` and the pilot's default stay unchanged.

@@ -1,7 +1,7 @@
 # Running ToolNest with Docker
 
-**Status on 2026-12-30:** written, not deployed. The container tests run in GitHub Actions (`docker-tests.yml`) after a push. Until that
-workflow has passed, treat this setup as untested.
+**Status on 2026-12-30:** not deployed. All container tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52736350142) at `d4f2ae9`, before pip was removed from the image. They run again
+after every push (`docker-tests.yml`); check the latest run.
 
 ## What runs
 
@@ -156,7 +156,7 @@ Cloudflare's addresses.
 ## Python packages
 
 `backend/requirements.txt` and `requirements-dev.txt` are edited by hand. The lock files are generated from them: every package, exact versions, hashes. The image
-installs only what they list. After changing a requirements file, run in `backend/` with `uv` 0.14.0 (`pip install uv==0.14.0`):
+installs only what they list, and then removes pip, which nothing needs at run time. After changing a requirements file, run in `backend/` with `uv` 0.14.0 (`pip install uv==0.14.0`):
 
 ```bash
 uv pip compile requirements.txt --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --only-binary :all: -q -o requirements.lock
@@ -167,6 +167,17 @@ uv pip compile requirements-dev.txt -c requirements.lock --python-version 3.12 -
 - Update one package at a time, read the difference, and run all tests. Review monthly and after security notices.
 - `docker-tests.yml` generates the files again and fails if they differ. It also lists known vulnerabilities, for information.
 - Hashes show that a package has not changed since it was locked, not that it is safe.
+
+### Known vulnerabilities
+
+The report of `d4f2ae9` had 244 entries for 144 different issues: 2 critical, 65 high, 106 medium and 71 lower or unknown. They do not fail the workflow.
+
+- **Critical:** `CVE-2026-151128` and `CVE-2026-151129` in Debian's `perl-base`, without a fix. No service uses Perl.
+- **High:** all in Debian's packages, none with a fix listed. Not assessed one by one.
+- **Pillow 13.0.0, medium:** `GHSA-rr9w-vmjp-9cg9`, without a fix. It concerns `ImageMath`, which the application does not use.
+- **pip 25.0.1, 5 medium and 1 low:** the reason for removing pip from the image, which was done after that report.
+
+Review them before public use, and move to a newer base image when Debian or Python publishes fixes.
 
 ## Not covered yet
 

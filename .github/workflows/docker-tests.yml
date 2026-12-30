@@ -156,10 +156,13 @@ jobs:
           test ! -e tests
           test ! -w app
           python -c "import app.main"
-          for package in pytest ruff fakeredis; do
-            if python -m pip show -q "$package" 2>/dev/null; then echo "$package is in the image"; exit 1; fi
-          done
-          found=$(find / -xdev \( -name ".env*" -o -name "*.pem" -path "/opt/*" -o -name ".git" \) 2>/dev/null || true)
+          python - <<'PYTHON'
+          from importlib.util import find_spec
+          assert find_spec("fastapi"), "the check itself does not work"
+          found = [name for name in ("pytest", "ruff", "fakeredis", "pip", "ensurepip") if find_spec(name)]
+          assert not found, f"in the image: {found}"
+          PYTHON
+          found=$(find / -xdev \( -name ".env*" -o -name "*.pem" -path "/opt/*" -o -name ".git" -o -path "/usr/local/bin/pip*" \) 2>/dev/null || true)
           if [ -n "$found" ]; then echo "$found"; exit 1; fi
           CHECK
 
