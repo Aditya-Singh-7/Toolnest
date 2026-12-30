@@ -1,0 +1,21 @@
+# Cloudflare R2 instead of the local storage volume. Use it together with compose.yml:
+#   COMPOSE_FILE=compose.yml:compose.r2.yml   (in deploy/.env)
+#
+# All three services need R2: the API stores uploads and sends results, the worker loads and saves
+# them, and cleanup deletes them. Only these three get a way out, and it publishes no ports.
+x-r2: &r2
+  environment: { STORAGE_PROVIDER: r2 }
+  networks: { egress: {} }
+
+services:
+  api: *r2
+  worker: *r2
+  cleanup: *r2
+
+networks:
+  egress: {}
+
+secrets:
+  # The same settings as app.env, plus the four R2_ values. A separate file, because the application
+  # refuses to start with R2 values while it stores files locally.
+  app_env: { file: "${SECRETS_DIR:?}/app-r2.env" }

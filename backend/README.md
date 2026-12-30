@@ -60,6 +60,8 @@ backend/
     storage/           Storage interface, local disk and Cloudflare R2
     tools/             One module per tool, what PDF tools share, and the sandbox entry point
     worker/            Queue, worker process and job execution
+  Dockerfile           One image for the API, worker, cleanup and migrations. Compose files: ../deploy/
+  requirements*.lock   All packages with hashes, for the image. Generated: see ../deploy/README.md
   deploy/systemd/      Example services, not deployed
   migrations/          Alembic environment and versions
   tests/unit/          No services needed
@@ -330,7 +332,10 @@ The worker then accepts only ordinary files as output, never links. In productio
 start, and a job does not run, on a system that cannot do this. In development it logs a warning
 instead: Windows and macOS have the separate process and time limit, but no isolation.
 
-`deploy/systemd/` has example services for a server. They are templates; nothing is deployed. They give the
+**Docker** is the planned way to run this on a server: see [../deploy/README.md](../deploy/README.md). It adds its own restrictions
+around each service and leaves the isolation above as it is.
+
+`deploy/systemd/` has example services for a server without Docker. They are templates; nothing is deployed. They give the
 services a separate user and a read-only system, and cap the worker as a whole at 2.5 GB of memory
 and 1.5 processor cores.
 

@@ -1,0 +1,92 @@
+# HTTPS for the website and the API. Values in {$...} come from compose.yml.
+{
+	admin off
+	persist_config off
+	{$EXTRA_OPTIONS}
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			# An upload may take UPLOAD_TIMEOUT_SECONDS (120).
+			read_body 150s
+			idle 2m
+		}
+	}
+	# Requests are not logged. When one fails, its headers could contain access tokens, and the
+	# privacy rules say that addresses are not kept.
+	log default {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
+}
+
+(access) {
+	# The address of the connection itself, never what a header claims.
+	@stranger not remote_ip {$ALLOWED_ADDRESSES}
+	respond @stranger 403
+	header {
+		-Server
+		X-Robots-Tag "{$ROBOTS_TAG}"
+	}
+}
+
+# Only for Docker's health check, inside the container.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond 200
+}
+
+{$SITE_DOMAIN} {
+	import access
+	root * /srv/site/current
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+	}
+	# These names change with their contents.
+	@hashed {
+		path /_next/static/*
+		file
+	}
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	# All other names stay the same between releases, so browsers must ask whether a file changed.
+	@named not path /_next/static/*
+	header @named Cache-Control "no-cache"
+	file_server {
+		hide .*
+	}
+	handle_errors {
+		header {
+			-Server
+			Cache-Control "no-cache"
+		}
+		@page file /404.html
+		rewrite @page /404.html
+		file_server
+	}
+}
+
+{$API_DOMAIN} {
+	import access
+	# Slightly above the application's own limit, which gives the better message.
+	request_body {
+		max_size 27MB
+	}
+	# Caddy replaces any X-Forwarded-For that a visitor sends.
+	reverse_proxy api:8000 {
+		transport http {
+			dial_timeout 5s
+		}
+	}
+	handle_errors {
+		header -Server
+		respond {err.status_code}
+	}
+}

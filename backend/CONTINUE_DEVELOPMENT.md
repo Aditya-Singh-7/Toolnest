@@ -11,8 +11,10 @@ As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only
 - **Done:** Extract PDF Pages and Delete PDF Pages with private pilots, tests with large photos, and the audit of file cleanup.
   All GitHub Actions checks passed at `7c69009`.
 - **Done, on Windows with SQLite and a Redis imitation:** the whole workflow and cleanup with a real Cloudflare R2 bucket.
-- **Next:** approve [STAGING_PLAN.md](STAGING_PLAN.md) and answer the three decisions at its end. The first
-  step is the Docker files and their test in GitHub Actions, which needs no server and costs nothing.
+- **Written, not tested in containers:** the Docker setup in [../deploy/](../deploy/README.md), with lock files and the workflow
+  `docker-tests.yml`. It was written on a computer without Docker.
+- **Next:** push, and get `docker-tests.yml` to pass without loosening any restriction. Then answer the three decisions at the end of
+  [STAGING_PLAN.md](STAGING_PLAN.md).
 - **Pending:** R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
   [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md) lists everything that is missing.
 

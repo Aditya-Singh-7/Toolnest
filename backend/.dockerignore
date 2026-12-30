@@ -1,0 +1,15 @@
+# Nothing enters the build unless it is listed here, so .env and .venv cannot slip in.
+*
+!app
+!migrations
+!alembic.ini
+!requirements.lock
+
+# Used only by the "test" stage, which is never deployed.
+!tests
+!pyproject.toml
+!requirements-dev.lock
+!.env.example
+
+**/__pycache__
+**/*.pyc

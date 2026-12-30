@@ -15,6 +15,10 @@ Free PDF, image and text tools that run in the browser. Built with Next.js (stat
 2. In Cloudflare: Workers & Pages > Create > Pages > Connect to Git, pick the repository.
 3. Build command: `npm run build`. Build output directory: `out`. Deploy.
 
+## Host it on your own server
+Not in use yet. Caddy, a free web server, can serve the `out` folder from any Linux server, without Node.js or a paid host. `deploy/README.md` explains the setup,
+which also holds the backend in Docker.
+
 ## Before you publish
 - **Set your production domain**: create `.env.production` (see `.env.example`) containing `NEXT_PUBLIC_SITE_URL=https://your-domain.com` (origin only), or set the same variable in your hosting dashboard (Cloudflare Pages: Settings > Variables). It is read in one place, `lib/site.ts`. Without it the build prints a warning and leaves out canonicals, sitemap URLs and structured-data URLs. Then run `npm run build && npm run verify:seo`.
 - Edit `CONTACT_EMAIL` in `lib/site.ts` if needed.

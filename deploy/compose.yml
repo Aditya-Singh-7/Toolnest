@@ -1,0 +1,250 @@
+# ToolNest on one server. Nothing is deployed by this file alone: see README.md.
+#
+#   Internet -> caddy -> api --+--> postgres, redis
+#                     worker --+--> storage volume, or Cloudflare R2 with compose.r2.yml
+#                    cleanup --+
+name: toolnest
+
+# For every container: no way to gain privileges, a read-only system, and limited logs. Docker's
+# default seccomp and AppArmor profiles stay on. Never add "privileged" or "seccomp=unconfined".
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+# For the containers that run our own image.
+x-backend: &backend
+  <<: *hardened
+  image: toolnest-backend:${IMAGE_TAG:-local}
+  # Built here, never downloaded: a public image could have the same name.
+  pull_policy: never
+  user: "10001:10001"
+  init: true
+  # The application reads its settings from this file. Docker shows only the file's location, not
+  # its contents, and the secrets are not in the environment of any process.
+  secrets: &app-secrets
+    - source: app_env
+      target: /opt/toolnest/backend/.env
+  environment: &app-environment
+    ENVIRONMENT: production
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    CORS_ORIGINS: https://${SITE_DOMAIN:?}
+    STORAGE_PROVIDER: local
+    LOCAL_STORAGE_DIR: /var/lib/toolnest/storage
+    WORK_DIR: /var/lib/toolnest/work
+  tmpfs: ["/tmp:size=16m,mode=1777,noexec,nosuid,nodev"]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
+
+services:
+  caddy:
+    <<: *hardened
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Root inside the container, because its certificate volume belongs to root, but with this one
+    # capability only.
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?}
+      API_DOMAIN: ${API_DOMAIN:?}
+      ALLOWED_ADDRESSES: ${ALLOWED_ADDRESSES:?}
+      ROBOTS_TAG: ${ROBOTS_TAG:-noindex}
+      EXTRA_OPTIONS: ""
+    # The only published ports. IPv4 only: Docker can give all IPv6 visitors one address, and they
+    # would then share one rate limit.
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:80:80"
+      - "${BIND_ADDRESS:-0.0.0.0}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The folder above "current", so that switching to another release takes effect.
+      - type: bind
+        source: ${SITE_DIR:?}
+        target: /srv/site
+        read_only: true
+        bind: { create_host_path: false }
+      - caddy-data:/data
+    tmpfs: [/config, /tmp]
+    networks:
+      public: {}
+      proxy: { ipv4_address: 172.31.250.10 }
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api:
+    <<: *backend
+    # One process: the limits on simultaneous uploads are counted per process.
+    # Only Caddy's own address may say who the visitor is. Never "*".
+    command:
+      - python
+      - -m
+      - uvicorn
+      - app.main:create_app
+      - --factory
+      - --no-server-header
+      - --host=0.0.0.0
+      - --port=8000
+      - --forwarded-allow-ips=172.31.250.10
+    environment:
+      <<: *app-environment
+      # Uploads wait here while they arrive. On disk, because memory would count towards the limit.
+      TMPDIR: /var/lib/toolnest/uploads
+    volumes:
+      - storage:/var/lib/toolnest/storage
+      - uploads:/var/lib/toolnest/uploads
+    networks: { proxy: {}, data: {} }
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request as r; r.urlopen("http://127.0.0.1:8000/api/v1/health", timeout=4)
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    volumes:
+      - storage:/var/lib/toolnest/storage
+      - work:/var/lib/toolnest/work
+    networks: { data: {} }
+    # For all jobs together: WORKER_THREADS x JOB_MEMORY_LIMIT_MB plus 512 MB for the worker itself.
+    # Each job also has its own limits, and its own isolation, set by the application.
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    cpus: 1.5
+    cpu_shares: 512
+    pids_limit: 128
+    # JOB_TIMEOUT_SECONDS plus 30 seconds to finish current jobs, and a margin.
+    stop_grace_period: 120s
+
+  cleanup:
+    <<: *backend
+    command: [python, -m, app.cleanup, --interval, "60"]
+    volumes:
+      - storage:/var/lib/toolnest/storage
+      - work:/var/lib/toolnest/work
+    networks: { data: {} }
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 32
+
+  # Runs once and ends. The API, worker and cleanup start only if it succeeded.
+  migrate:
+    <<: *backend
+    build: { context: ../backend, target: runtime }
+    command: [python, -m, alembic, upgrade, head]
+    restart: "no"
+    # The only service with the password of the account that may change tables.
+    secrets:
+      - source: migrate_env
+        target: /opt/toolnest/backend/.env
+    environment:
+      ENVIRONMENT: production
+      # Required by the settings but not used by migrations. Not secrets.
+      REDIS_URL: redis://not-used-by-migrations.invalid:6379/0
+      HEALTH_TOKEN: not-used-by-migrations-and-not-a-secret
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: { data: {} }
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 32
+
+  postgres:
+    <<: *hardened
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: "70:70"
+    command: [postgres, -c, shared_buffers=256MB, -c, max_connections=50]
+    environment:
+      POSTGRES_DB: toolnest
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+    secrets: [postgres_admin_password, postgres_owner_password, postgres_app_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Runs once, when the volume is empty.
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-accounts.sh:ro
+    tmpfs: ["/var/run/postgresql:uid=70,gid=70,mode=0775", /tmp]
+    networks: { data: {} }
+    shm_size: 128m
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 128
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP, because the temporary server that sets up the accounts does not listen there.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "toolnest"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  redis:
+    <<: *hardened
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: "999:1000"
+    # The secret file is a Redis configuration with the password. Full memory refuses new data
+    # instead of dropping queued jobs.
+    command:
+      - redis-server
+      - /run/secrets/redis_conf
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+    secrets: [redis_conf]
+    volumes: ["redis-data:/data"]
+    networks: { data: {} }
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 32
+    healthcheck:
+      # Being asked for the password also shows that Redis answers, and keeps the password out.
+      test: ["CMD-SHELL", "redis-cli ping | grep -qE 'PONG|NOAUTH'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+networks:
+  # Caddy only.
+  public: {}
+  # "internal" networks have no way to the internet.
+  proxy:
+    internal: true
+    ipam: { config: [{ subnet: 172.31.250.0/28 }] }
+  data:
+    internal: true
+
+volumes:
+  caddy-data:
+  postgres-data:
+  redis-data:
+  storage:
+  uploads:
+  work:
+
+# Files on the server, created as README.md describes. Compose mounts them read-only.
+secrets:
+  app_env: { file: "${SECRETS_DIR:?}/app.env" }
+  migrate_env: { file: "${SECRETS_DIR:?}/migrate.env" }
+  postgres_admin_password: { file: "${SECRETS_DIR:?}/postgres_admin_password" }
+  postgres_owner_password: { file: "${SECRETS_DIR:?}/postgres_owner_password" }
+  postgres_app_password: { file: "${SECRETS_DIR:?}/postgres_app_password" }
+  redis_conf: { file: "${SECRETS_DIR:?}/redis.conf" }

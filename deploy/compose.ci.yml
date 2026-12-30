@@ -1,0 +1,77 @@
+# For automated tests only, together with compose.yml. Never on a server.
+services:
+  caddy:
+    environment:
+      # Certificates from Caddy itself, because the test domains do not exist.
+      EXTRA_OPTIONS: |
+        local_certs
+        skip_install_trust
+
+  cleanup:
+    command: [python, -m, app.cleanup, --interval, "5"]
+
+  # Two visitors with addresses of their own, to test the limits per visitor.
+  visitor-a: &visitor
+    image: toolnest-backend:${IMAGE_TAG:-local}
+    pull_policy: never
+    profiles: [visitors]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: [sleep, infinity]
+    volumes: ["./smoke_test.py:/smoke_test.py:ro"]
+    networks: { public: {} }
+  visitor-b: *visitor
+
+  # The test suites under exactly the worker's restrictions, which "extends" copies from
+  # compose.yml. Only the connections, the data and the command differ.
+  tests:
+    extends: { file: compose.yml, service: worker }
+    image: toolnest-backend-tests:${IMAGE_TAG:-local}
+    build: { context: ../backend, target: test }
+    profiles: [tests]
+    command: [python, -m, pytest, -p, "no:cacheprovider"]
+    restart: "no"
+    secrets: !reset []
+    environment: !override
+      TEST_DATABASE_URL: postgresql+psycopg://toolnest_test:toolnest_test@127.0.0.1:5432/toolnest_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      REQUIRE_INTEGRATION: "1"
+      # On disk like the worker's own files, so that they do not count as memory.
+      TMPDIR: /var/lib/toolnest/work
+    volumes: !override ["test-work:/var/lib/toolnest/work"]
+    depends_on: !override
+      test-postgres: { condition: service_healthy }
+      test-redis: { condition: service_healthy }
+    # The tests accept only a local database, so the three share one network of their own.
+    networks: !reset null
+    network_mode: service:test-postgres
+
+  test-postgres:
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    profiles: [tests]
+    # Throwaway values for a database in memory.
+    environment:
+      POSTGRES_USER: toolnest_test
+      POSTGRES_PASSWORD: toolnest_test
+      POSTGRES_DB: toolnest_test
+    tmpfs: [/var/lib/postgresql/data]
+    networks: { data: {} }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "toolnest_test"]
+      interval: 2s
+      retries: 30
+  test-redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    profiles: [tests]
+    command: [redis-server, --save, "", --appendonly, "no"]
+    depends_on: { test-postgres: { condition: service_healthy } }
+    network_mode: service:test-postgres
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  test-work:

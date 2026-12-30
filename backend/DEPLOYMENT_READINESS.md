@@ -1,6 +1,6 @@
 # Deployment readiness
 
-**Status on 2026-12-30: not ready for public use. Ready to be packaged for a private staging server.** Nothing has been bought,
+**Status on 2026-12-30: not ready for public use. Packaged with Docker, but the container tests have not run yet.** Nothing has been bought,
 set up or deployed. [STAGING_PLAN.md](STAGING_PLAN.md) has the plan and order of work; this page says what is proven and what is
 missing.
 
@@ -10,6 +10,7 @@ missing.
 | --- | --- |
 | API, worker and cleanup with PostgreSQL 17 and Redis 7 | Tested in GitHub Actions at `7c69009` |
 | Isolation of PDF processing on Linux | Tested in GitHub Actions at `7c69009`; not yet inside a container |
+| Docker setup ([../deploy/](../deploy/README.md)) | Written. Caddy's configuration was tried with the website and API on Windows. **Containers: not tested**; `docker-tests.yml` runs after a push |
 | Real Cloudflare R2, with the real 1-hour and 2-hour limits | Tested from a Windows laptop on 2026-12-29 and 30, with SQLite and a Redis imitation. Files were deleted within about 75 seconds of their limit, or once a late job had finished. [Details](PDF_PLATFORM.md#cloudflare-r2) |
 | R2 together with PostgreSQL and Redis on Linux | **Not tested** |
 | Heavy load, backup and restore, long operation | **Not tested** |
@@ -18,8 +19,7 @@ missing.
 
 **Before staging**
 
-1. No Docker files or deployment scripts exist, only example systemd services.
-2. The escape tests must pass inside the container. Production mode refuses to start without isolation.
+1. `docker-tests.yml` must pass. Above all, the escape tests must pass inside the container; production mode refuses to start without isolation.
 
 **Before public use**
 
@@ -32,7 +32,8 @@ missing.
    fill it and block everyone else.
 5. **The website's connection.** The pilots work only in local development and accept only a local API. Going public needs a
    deliberate, reviewed change.
-6. **Dependencies.** Only direct Python packages are pinned, and nothing scans for vulnerabilities automatically.
+6. **Dependencies.** The image uses lock files with hashes for all Python packages. `docker-tests.yml` lists known vulnerabilities at each push, but
+   nothing looks for new ones between pushes, and nobody is notified.
 7. A load test, a security review by someone else, and a plan for changing passwords and handling incidents.
 
 ## Server
@@ -61,7 +62,8 @@ missing.
 - Required: `ENVIRONMENT=production`, `DATABASE_URL`, `REDIS_URL`, `HEALTH_TOKEN`, `CORS_ORIGINS` (https only), `STORAGE_PROVIDER=r2` and the
   four `R2_` values. [.env.example](.env.example) lists the rest.
 - Create new values for the server. Use a separate bucket and key for development, staging and production.
-- Keep them in one file that only root can read, never in the image or in Git.
+- With Docker they are files mounted into the services that need them, never in the image, in Git or in the containers' environment.
+  Docker administrators can still read them: see [Secrets](../deploy/README.md#secrets).
 
 ## Cloudflare R2
 

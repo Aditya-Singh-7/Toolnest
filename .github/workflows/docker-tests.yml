@@ -1,0 +1,227 @@
+name: Docker tests
+
+on:
+  push:
+    branches: [backend-phase-2]
+  pull_request:
+    branches: [main, backend-phase-2]
+
+# Read-only: the workflow uses no secrets, publishes no image and deploys nothing.
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE_TAG: ci
+  SITE_DOMAIN: site.toolnest.test
+  API_DOMAIN: api.toolnest.test
+  ALLOWED_ADDRESSES: private_ranges
+  SITE_DIR: /srv/toolnest/site
+  SECRETS_DIR: /etc/toolnest/secrets
+  COMPOSE_FILE: compose.yml:compose.ci.yml
+
+jobs:
+  locks:
+    name: Lock files match the requirements
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The commands are the ones in deploy/README.md. Versions already locked are kept, so a
+      # difference means that a requirements file was changed without its lock file, or by hand.
+      - name: Generate the lock files again
+        run: |
+          python -m pip install uv==0.14.0
+          options="--python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --only-binary :all: -q"
+          uv pip compile requirements.txt $options -o requirements.lock
+          uv pip compile requirements-dev.txt -c requirements.lock $options -o requirements-dev.lock
+          git diff --exit-code -- requirements.lock requirements-dev.lock
+
+  # The application's own isolation and tests, under the worker's restrictions.
+  application:
+    name: Application tests inside the container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROFILES: tests
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the test image
+        run: |
+          docker version
+          docker compose version
+          uname -r
+          docker compose build tests
+
+      # Landlock and seccomp as the application sets them up. A skipped test proves nothing, so it
+      # fails here. Left out is only the comparison run without the application's isolation: it
+      # expects every attempt to succeed, which Docker may rightly prevent. It runs outside Docker in
+      # backend-tests.yml, and the next step reports what happens to it in the container.
+      - name: Application isolation
+        run: |
+          docker compose run --rm -T tests python -m pytest -p no:cacheprovider -v -rs \
+            tests/integration/test_isolation.py \
+            --deselect "tests/integration/test_isolation.py::test_hostile_tool_cannot_escape[without]" \
+            | tee isolation.txt
+          grep -q "test_hostile_tool_cannot_escape\[with\] PASSED" isolation.txt
+          ! grep -qi "skipped" isolation.txt
+
+      - name: Report whether Docker or the application stops each escape attempt
+        if: ${{ !cancelled() }}
+        run: python3 smoke_test.py escapes | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Resource limits and processes
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose run --rm -T tests python -m pytest -p no:cacheprovider -v -rs \
+            tests/integration/test_limits.py tests/integration/test_processes.py | tee limits.txt
+          ! grep -qi "skipped" limits.txt
+
+      - name: Other integration tests
+        if: ${{ !cancelled() }}
+        run: >-
+          docker compose run --rm -T tests python -m pytest -p no:cacheprovider -rs tests/integration
+          --ignore tests/integration/test_isolation.py
+          --ignore tests/integration/test_limits.py --ignore tests/integration/test_processes.py
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: docker compose run --rm -T tests python -m pytest -p no:cacheprovider -rs tests/unit
+
+  # Everything as on a server, in production mode: Caddy, website, API, worker, cleanup, databases.
+  stack:
+    name: Complete setup and Docker restrictions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROFILES: visitors
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Build the website and put it in place
+        working-directory: .
+        run: |
+          export NEXT_PUBLIC_SITE_URL="https://$SITE_DOMAIN"
+          npm ci
+          npm run build
+          npm run verify:seo
+          sudo mkdir -p "$SITE_DIR/releases"
+          sudo cp -r out "$SITE_DIR/releases/$GITHUB_SHA"
+          sudo ln -s "releases/$GITHUB_SHA" "$SITE_DIR/current"
+          sudo chmod -R a+rX "$SITE_DIR"
+
+      - name: Build the image
+        run: docker compose build migrate
+
+      - name: Check what is in the image
+        run: |
+          docker run --rm -i --network none "toolnest-backend:$IMAGE_TAG" sh -eu <<'CHECK'
+          test "$(id -u)" = 10001
+          test ! -e tests
+          test ! -w app
+          python -c "import app.main"
+          for package in pytest ruff fakeredis; do
+            if python -m pip show -q "$package" 2>/dev/null; then echo "$package is in the image"; exit 1; fi
+          done
+          found=$(find / -xdev \( -name ".env*" -o -name "*.pem" -path "/opt/*" -o -name ".git" \) 2>/dev/null || true)
+          if [ -n "$found" ]; then echo "$found"; exit 1; fi
+          CHECK
+
+      # The script from the guide itself, so that the guide is tested too.
+      - name: Create throwaway secrets
+        run: |
+          sed -n '/^# create-secrets$/,/^```$/p' README.md | sed '$d' > create-secrets.sh
+          test -s create-secrets.sh
+          sudo --preserve-env=SECRETS_DIR bash create-secrets.sh
+          sudo ls -ln "$SECRETS_DIR"
+
+      - name: Start everything
+        run: |
+          docker compose up -d
+          python3 smoke_test.py ready
+          docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > root.crt
+
+      - name: Website, API and a PDF from upload to deletion
+        run: python3 smoke_test.py --ca root.crt site pipeline
+
+      - name: Docker restrictions
+        if: ${{ !cancelled() }}
+        run: >-
+          sudo --preserve-env=COMPOSE_FILE,COMPOSE_PROFILES,IMAGE_TAG,SITE_DOMAIN,API_DOMAIN,ALLOWED_ADDRESSES,SITE_DIR,SECRETS_DIR
+          python3 smoke_test.py containers --secrets "$SECRETS_DIR"
+
+      - name: Networks and database account
+        if: ${{ !cancelled() }}
+        run: python3 smoke_test.py network database
+
+      - name: Limits per visitor
+        if: ${{ !cancelled() }}
+        run: python3 smoke_test.py --ca root.crt limits
+
+      - name: Crash and restart
+        if: ${{ !cancelled() }}
+        run: python3 smoke_test.py --ca root.crt recovery
+
+      - name: Refuse addresses that are not allowed
+        if: ${{ !cancelled() }}
+        run: |
+          ALLOWED_ADDRESSES=192.0.2.1 docker compose up -d --no-deps caddy
+          python3 smoke_test.py --ca root.crt ready refused
+
+      # Made-up keys and an address that does not exist: this tests the networks, not R2 itself.
+      - name: Networks with Cloudflare R2 switched on
+        if: ${{ !cancelled() }}
+        run: |
+          printf '%s\n' R2_ENDPOINT_URL=https://r2.invalid R2_BUCKET=ci R2_ACCESS_KEY_ID=ci-placeholder \
+            R2_SECRET_ACCESS_KEY=ci-placeholder > r2.txt
+          sudo sh -c 'cat "$1/app.env" r2.txt > "$1/app-r2.env" && chown 10001:10001 "$1/app-r2.env" && chmod 0400 "$1/app-r2.env"' sh "$SECRETS_DIR"
+          export COMPOSE_FILE=compose.yml:compose.r2.yml:compose.ci.yml
+          docker compose up -d
+          python3 smoke_test.py --storage r2 ready network containers
+
+      - name: Show logs
+        if: failure()
+        run: docker compose ps --all; docker compose logs --no-color --tail 60
+
+      # Information only, for now. The scanner gets a copy of the image and no access to Docker.
+      - name: Known vulnerabilities
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          docker save "toolnest-backend:$IMAGE_TAG" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges:true -v "$RUNNER_TEMP/image.tar:/image.tar:ro" \
+            anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
+            docker-archive:/image.tar -q | tee vulnerabilities.txt
+          { echo "### Known vulnerabilities in the image"; echo '```'; head -n 100 vulnerabilities.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

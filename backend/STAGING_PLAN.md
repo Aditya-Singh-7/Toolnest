@@ -1,6 +1,7 @@
 # ToolNest private staging environment
 
-**Status on 2026-12-29:** proposed, waiting for approval. Nothing has been bought, set up or deployed.
+**Status on 2026-12-30:** the Docker files of step 1 in section 7 are written, but their tests have not run yet. The server and everything after it still wait for approval.
+Nothing has been bought, set up or deployed.
 
 **Goal:** run the backend on one private server, reachable only by you, to test it under real conditions. The public site, `main` and the pilot's default stay unchanged.
 
@@ -13,8 +14,11 @@
 
 ## 2. Docker
 - One Compose file with six services: Caddy (HTTPS), API, worker, cleanup, PostgreSQL 17 and Redis 7. A one-off migration step runs before each update.
+- The files are in [../deploy/](../deploy/README.md). Caddy also serves the website, as plain files that stay outside Docker.
 - The API, worker and cleanup share one image. They run without root, with a read-only system, no extra privileges, and memory, CPU and process limits. This replaces the example systemd services.
 - Docker's [default security profile](https://github.com/moby/profiles/blob/main/seccomp/default.json) lists the Linux calls our PDF isolation needs. The escape tests must still pass inside the container, or we stop.
+  The profile is never loosened. If Docker itself stops an attempt, that is reported separately from the application's isolation.
+- Passwords and keys are mounted files, so `docker inspect` does not show them. Whoever administers Docker can still read them.
 
 ## 3. PostgreSQL and Redis
 - Both sit on an internal network with no public ports, and have long random passwords kept only on the server.

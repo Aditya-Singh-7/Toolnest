@@ -1,0 +1,5 @@
+# Used inside Linux containers, where Windows line endings break scripts and lock file checks.
+deploy/** text eol=lf
+backend/Dockerfile text eol=lf
+backend/.dockerignore text eol=lf
+backend/requirements*.lock text eol=lf
