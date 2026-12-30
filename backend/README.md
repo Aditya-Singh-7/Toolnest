@@ -188,6 +188,8 @@ deleted, also because it is in storage that is no longer configured. Access to e
 Also call `GET /api/v1/health/queue`. It gives 503 `queue_overdue` if a job has waited longer than `QUEUE_MAX_WAIT_SECONDS`
 (3 minutes) for a worker: the worker has stopped, hangs or cannot keep up. A stopped worker shows only once a job is waiting.
 
+With Docker, [`deploy/monitor.py`](../deploy/README.md#monitoring) calls all of them.
+
 Production-style API command:
 
 ```bash

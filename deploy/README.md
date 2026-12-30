@@ -149,10 +149,73 @@ Cloudflare's addresses.
 
 - **Our code:** set `IMAGE_TAG` in `.env` to the new commit, then `docker compose build` and `docker compose up -d`. Migrations run first; if they fail,
   the new version does not start.
-- **Going back:** set `IMAGE_TAG` to the earlier commit and run `docker compose up -d`. If the newer version changed the tables, first undo that with the
-  newer image: `docker compose run --rm migrate python -m alembic downgrade -1`.
+- **Going back:** set `IMAGE_TAG` to the earlier commit and run `docker compose up -d`. If the newer version changed the tables, undo that first, while
+  `IMAGE_TAG` still names the newer version. Nothing may use the tables meanwhile, because the newer code does not work with the older ones:
+
+  ```bash
+  docker compose stop api worker cleanup          # the worker finishes its current jobs first
+  bash backup.sh create /var/backups/toolnest
+  docker compose run --rm migrate python -m alembic downgrade -1
+  # now set IMAGE_TAG to the earlier commit
+  docker compose up -d
+  ```
+
+  `downgrade -1` undoes one migration. If the newer version brought several, repeat it for each.
 - **Base images** are pinned by version and digest in `backend/Dockerfile` and the Compose files, so they change only by an edit. Check monthly.
 - **Changing a password:** PostgreSQL reads its password files only when it is first set up. Change the account with `ALTER ROLE`, then the files, then restart the services.
+
+## Monitoring
+
+`monitor.py` checks once that all containers run, that the five diagnostics (database, Redis, storage, cleanup, waiting jobs) are fine, that 15% of the disk is
+free and that a recent backup exists. It prints each problem and then exits with 1. It opens no port, and the health token stays in the API's container.
+
+```ini
+# /etc/systemd/system/toolnest-monitor.service
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/toolnest/app/deploy
+ExecStart=/usr/bin/python3 monitor.py --backups /var/backups/toolnest --signal-file /etc/toolnest/monitor-url
+
+# /etc/systemd/system/toolnest-monitor.timer
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+```
+
+Change the path to where the repository is, then run `systemctl enable --now toolnest-monitor.timer`. Results: `journalctl -u toolnest-monitor`.
+
+**Nobody is told of a problem without an outside service.** Choose one that sends an email when an expected signal stops, and put its https address into
+`/etc/toolnest/monitor-url`, mode 0400. The address is opened only if everything is fine, so a server that is down is noticed too. Without such a service, leave out
+`--signal-file`.
+
+## Backups
+
+```bash
+bash backup.sh create /var/backups/toolnest        # every night, by a timer like the one above
+bash backup.sh check /var/backups/toolnest/<file>  # restores it into a throwaway database, about 5 seconds
+```
+
+- **Contents:** the database only. User files are deliberately left out. Copies are readable by root only and deleted after 7 days (`KEEP_DAYS`).
+- **Personal data:** a copy contains the names of files that were stored at that moment, and keeps them until it is deleted.
+- **Not included:** copies are not encrypted and stay on the same server, so they do not help if the server is lost. That needs a place elsewhere, and encryption first.
+- The secrets in `SECRETS_DIR` are not part of a copy either.
+
+**Restoring** replaces the whole database. Try the copy with `check` first. The old database stays in its volume under the old project name until you remove it:
+
+1. `docker compose down`. **Never add `-v`**, which would delete the data.
+2. Set `COMPOSE_PROJECT_NAME=toolnest-restored` in `deploy/.env`, so that all volumes are new and empty, then:
+
+   ```bash
+   docker compose up -d --wait postgres
+   docker compose exec -T postgres pg_restore -U postgres -d toolnest --exit-on-error --single-transaction < /var/backups/toolnest/<file>
+   docker compose up -d
+   python3 monitor.py
+   ```
+
+Files uploaded after the copy was made are unknown to the restored database. With local storage they stay in the old volume; in R2 the lifecycle rule deletes them after a day.
+Files that the copy still lists have expired by then, and cleanup finishes with them by itself. Caddy fetches new certificates, because its volume is new too.
 
 ## Python packages
 
@@ -226,5 +289,5 @@ test, not on attack attempts.
 
 ## Not covered yet
 
-Backups and a practised restore, monitoring (the checks exist, but nothing calls them), automatic updates of the server, load tests, and R2 with real keys
+Backups in another place, someone to receive the monitoring's alarms, automatic updates of the server, load tests, and R2 with real keys
 inside containers. See [DEPLOYMENT_READINESS.md](../backend/DEPLOYMENT_READINESS.md).

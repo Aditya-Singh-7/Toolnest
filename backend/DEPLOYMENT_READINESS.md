@@ -15,7 +15,10 @@ missing.
 | Known vulnerabilities in all four images | [Scanned](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`: 427 entries, none new. The review identified no confirmed visitor-exploitable vulnerabilities in the tested configuration. However, the exploitability of CVE-2026-95619 could not be ruled out. See the [detailed assessment](../deploy/README.md#known-vulnerabilities). |
 | Real Cloudflare R2, with the real 1-hour and 2-hour limits | Tested from a Windows laptop on 2026-12-29 and 30, with SQLite and a Redis imitation. Files were deleted within about 75 seconds of their limit, or once a late job had finished. [Details](PDF_PLATFORM.md#cloudflare-r2) |
 | Real R2 together with PostgreSQL and Redis on Linux, or inside containers | **Not tested** |
-| Heavy load, backup and restore, long operation | **Not tested** |
+| The pipeline with PostgreSQL 17, Redis 7 and an S3-compatible server (SeaweedFS) in containers | Tested on 2026-12-31 on a laptop, including crashes and cleanup. **Not Cloudflare R2** |
+| Backup and restore | Tested on 2026-12-31 on a laptop: a copy restored into new volumes had identical data |
+| Load | Tested on 2026-12-31 on a laptop with small PDFs: 331 of 331 jobs, 5.5 a second; when overloaded it refused new jobs and finished the accepted ones |
+| Long operation | **Not tested** |
 
 ## Blockers
 
@@ -28,8 +31,9 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 
 1. **Privacy text.** The website says that files are not sent to our servers. That is true today, and would be false once a backend
    tool is public. See [the draft](#privacy-text) below.
-2. **Backups.** None exist, and no restore has been practised.
-3. **Monitoring.** The checks exist, including one for a stopped worker (`/api/v1/health/queue`), but nothing calls them.
+2. **Backups elsewhere.** [`backup.sh`](../deploy/README.md#backups) makes copies and proves that they can be restored, but they are not encrypted and stay on the
+   same server. A timer has to be set up on the server.
+3. **Alarms.** [`monitor.py`](../deploy/README.md#monitoring) checks everything, but someone must be told: choose an outside service and set up the timer.
 4. **Abuse from many addresses.** Limits are per visitor. `MAX_STORED_BYTES` protects storage, but a few dozen addresses can
    fill it and block everyone else.
 5. **The website's connection.** The pilots work only in local development and accept only a local API. Going public needs a
@@ -37,7 +41,7 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 6. **Dependencies.** The image uses lock files with hashes for all Python packages. `docker-tests.yml` scans all four images at each push
    and marks new findings, but nothing scans between pushes. The [known ones](../deploy/README.md#known-vulnerabilities) were reviewed on
    2026-12-30. Still needed: a Caddy image built with Go 1.27.5 or later, and another review before the start.
-7. A load test, a security review by someone else, and a plan for changing passwords and handling incidents.
+7. A load test on the real server, a security review by someone else, and a plan for changing passwords and handling incidents.
 
 ## Server
 
@@ -75,8 +79,9 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
 
 ## Monitoring and backups
 
-- Every 5 minutes: `/api/v1/health/database`, `/redis`, `/storage`, `/cleanup` and `/queue`, and free disk space.
-- Every night: an encrypted database copy in another private bucket, kept 7 days. Practise a restore before launch.
+- Every 5 minutes: `monitor.py`, with an outside service that notices when its signal stops.
+- Every night: `backup.sh create`, then an encrypted copy in another private bucket, kept 7 days. Practise a restore on the server before launch.
+- **Decide before launch:** a copy keeps the names of files that were stored at that moment for up to 7 days. The privacy text below must say so, or `KEEP_DAYS` must be lower.
 - Never back up user files. Turn off server snapshots, or make sure that no user files are on the disk.
 
 ## Costs

@@ -183,6 +183,18 @@ jobs:
       - name: Website, API and a PDF from upload to deletion
         run: python3 smoke_test.py --ca root.crt site pipeline
 
+      - name: Monitoring and backups
+        if: ${{ !cancelled() }}
+        run: |
+          python3 monitor.py
+          bash backup.sh create "$RUNNER_TEMP/backups"
+          bash backup.sh check "$RUNNER_TEMP"/backups/*.dump
+          docker compose stop worker
+          if python3 monitor.py > problems.txt; then exit 1; fi
+          cat problems.txt
+          grep -q "PROBLEM worker" problems.txt
+          docker compose start worker
+
       - name: Docker restrictions
         if: ${{ !cancelled() }}
         run: >-
