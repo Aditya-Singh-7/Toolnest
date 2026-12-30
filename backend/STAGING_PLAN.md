@@ -1,6 +1,6 @@
 # ToolNest private staging environment
 
-**Status on 2026-12-30:** step 1 in section 7 is done: the Docker files are written, and all their tests passed in GitHub Actions at `d4f2ae9`. The server and everything after it still wait for approval.
+**Status on 2026-12-30:** step 1 in section 7 is done: the Docker files are written, and all their tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`. The server and everything after it still wait for approval.
 Nothing has been bought, set up or deployed.
 
 **Goal:** run the backend on one private server, reachable only by you, to test it under real conditions. The public site, `main` and the pilot's default stay unchanged.
@@ -50,7 +50,7 @@ Nothing has been bought, set up or deployed.
 ## 8. Still needed before public deployment
 - Privacy text that covers uploads, retention, Cloudflare and Hostinger, plus terms of use and an abuse contact.
 - Protection from abuse spread over many addresses, such as Cloudflare's proxy or Turnstile.
-- Locked versions of all packages, automatic vulnerability scans, and a plan for changing passwords and handling incidents.
+- Vulnerability scans between pushes, a Caddy image with [the Go fixes](../deploy/README.md#known-vulnerabilities), and a plan for changing passwords and handling incidents.
 - A security review by someone else, and a separate production server.
 
 ## 9. Main risks

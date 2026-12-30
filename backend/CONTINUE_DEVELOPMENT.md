@@ -12,9 +12,11 @@ As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only
   All GitHub Actions checks passed at `7c69009`.
 - **Done, on Windows with SQLite and a Redis imitation:** the whole workflow and cleanup with a real Cloudflare R2 bucket.
 - **Done:** the Docker setup in [../deploy/](../deploy/README.md), with lock files and the workflow `docker-tests.yml`. All GitHub Actions
-  checks passed at `d4f2ae9`, including the escape attempts inside the container.
-- **Next:** answer the three decisions at the end of [STAGING_PLAN.md](STAGING_PLAN.md), and review the
-  [known vulnerabilities](../deploy/README.md#known-vulnerabilities) of the image.
+  checks passed at `1574db5`, including the escape attempts inside the container.
+- **Done:** Vulnerability scans of all four images on every push to `backend-phase-2` and on pull requests. Weekly scheduled scans are not yet configured.
+  A first review of the [known vulnerabilities](../deploy/README.md#known-vulnerabilities) is also done.
+- **Next:** answer the three decisions at the end of [STAGING_PLAN.md](STAGING_PLAN.md), and update Caddy and Pillow when fixed
+  versions are released.
 - **Pending:** real R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
   [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md) lists everything that is missing.
 

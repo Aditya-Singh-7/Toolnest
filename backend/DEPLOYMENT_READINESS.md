@@ -1,6 +1,6 @@
 # Deployment readiness
 
-**Status on 2026-12-30: not ready for public use. Packaged with Docker; all container tests passed in GitHub Actions at `d4f2ae9`, before pip was removed from the image.** Nothing has been bought,
+**Status on 2026-12-30: not ready for public use. Packaged with Docker; all container tests passed in GitHub Actions at `1574db5`.** Nothing has been bought,
 set up or deployed. [STAGING_PLAN.md](STAGING_PLAN.md) has the plan and order of work; this page says what is proven and what is
 missing.
 
@@ -8,10 +8,11 @@ missing.
 
 | Area | State |
 | --- | --- |
-| API, worker and cleanup with PostgreSQL 17 and Redis 7 | Tested in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52736350137) at `d4f2ae9`: 522 unit and 73 integration tests, and the pilots in Chrome |
-| Isolation of PDF processing on Linux | Tested at `d4f2ae9`, outside Docker and [inside the container](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52736350142). All 24 escape attempts are blocked, and all succeed without the isolation, so Docker hides none |
-| Docker setup ([../deploy/](../deploy/README.md)) | Tested at `d4f2ae9` in production mode with local storage: a PDF from upload to deletion, restrictions, networks, secrets, database account, limits per visitor, crash and restart. **Not on a real server**, and with Caddy's own test certificates |
-| Networks with R2 switched on | Tested at `d4f2ae9` with made-up keys: only the API, worker and cleanup get out |
+| API, worker and cleanup with PostgreSQL 17 and Redis 7 | Tested in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481301) at `1574db5`: 522 unit and 73 integration tests, and the pilots in Chrome |
+| Isolation of PDF processing on Linux | Tested at `1574db5`, outside Docker and [inside the container](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329). All 24 escape attempts are blocked, and all succeed without the isolation, so Docker hides none |
+| Docker setup ([../deploy/](../deploy/README.md)) | Tested at `1574db5` in production mode with local storage: a PDF from upload to deletion, restrictions, networks, secrets, database account, limits per visitor, crash and restart. **Not on a real server**, and with Caddy's own test certificates |
+| Networks with R2 switched on | Tested at `1574db5` with made-up keys: only the API, worker and cleanup get out |
+| Known vulnerabilities in all four images | [Scanned](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`: 427 entries, none new. The review identified no confirmed visitor-exploitable vulnerabilities in the tested configuration. However, the exploitability of CVE-2026-95619 could not be ruled out. See the [detailed assessment](../deploy/README.md#known-vulnerabilities). |
 | Real Cloudflare R2, with the real 1-hour and 2-hour limits | Tested from a Windows laptop on 2026-12-29 and 30, with SQLite and a Redis imitation. Files were deleted within about 75 seconds of their limit, or once a late job had finished. [Details](PDF_PLATFORM.md#cloudflare-r2) |
 | Real R2 together with PostgreSQL and Redis on Linux, or inside containers | **Not tested** |
 | Heavy load, backup and restore, long operation | **Not tested** |
@@ -34,8 +35,9 @@ None in the code. `docker-tests.yml` must have passed for the version that is in
    fill it and block everyone else.
 5. **The website's connection.** The pilots work only in local development and accept only a local API. Going public needs a
    deliberate, reviewed change.
-6. **Dependencies.** The image uses lock files with hashes for all Python packages. `docker-tests.yml` lists known vulnerabilities at each push, but
-   nothing looks for new ones between pushes, and nobody is notified. The [known ones](../deploy/README.md#known-vulnerabilities) need a review.
+6. **Dependencies.** The image uses lock files with hashes for all Python packages. `docker-tests.yml` scans all four images at each push
+   and marks new findings, but nothing scans between pushes. The [known ones](../deploy/README.md#known-vulnerabilities) were reviewed on
+   2026-12-30. Still needed: a Caddy image built with Go 1.27.5 or later, and another review before the start.
 7. A load test, a security review by someone else, and a plan for changing passwords and handling incidents.
 
 ## Server

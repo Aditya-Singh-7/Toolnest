@@ -1,7 +1,7 @@
 # Running ToolNest with Docker
 
-**Status on 2026-12-30:** not deployed. All container tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52736350142) at `d4f2ae9`, before pip was removed from the image. They run again
-after every push (`docker-tests.yml`); check the latest run.
+**Status on 2026-12-30:** not deployed. All container tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`, and all four
+images were scanned for vulnerabilities. Both run again after every push (`docker-tests.yml`); check the latest run.
 
 ## What runs
 
@@ -32,6 +32,7 @@ There are two separate layers, tested separately:
 - The 24 escape attempts run inside the container with the application's isolation, and every one must be blocked.
 - The same attempts **without** that isolation are expected to succeed only outside Docker (`backend-tests.yml`). In the container Docker may stop
   some by itself. `smoke_test.py escapes` reports which; for those, the container run says nothing about the application's own isolation.
+  At `1574db5` Docker stopped none of them, so all 24 results count.
 - Caddy runs as root inside its container, because its certificate volume belongs to root, but with a single capability: opening ports 80
   and 443. All other services run as ordinary users.
 
@@ -165,19 +166,63 @@ uv pip compile requirements-dev.txt -c requirements.lock --python-version 3.12 -
 
 - Versions already locked stay. To update an indirect package, add `--upgrade-package <name>` to both commands, then run them once more without it.
 - Update one package at a time, read the difference, and run all tests. Review monthly and after security notices.
-- `docker-tests.yml` generates the files again and fails if they differ. It also lists known vulnerabilities, for information.
+- `docker-tests.yml` generates the files again and fails if they differ.
 - Hashes show that a package has not changed since it was locked, not that it is safe.
+
+## Vulnerability scans
+
+`docker-tests.yml` scans all four images with Grype 0.124.0 on every push to `backend-phase-2` and on pull requests: our own image as just
+built, and Caddy, PostgreSQL and Redis by the digests in `compose.yml`.
+
+- **Report:** the summary of the run has the number of findings per severity, the new ones, and the full report of each image.
+- **New findings** are those not in `known-vulnerabilities.txt`. They cause a warning at every run, not a failure, until someone reviews them and
+  adds the line that the report shows. A line in that file hides nothing and does not mean that an issue is fixed or harmless.
+- **Failures:** the workflow fails if a report is missing, incomplete, about another image or made with an invalid database, or if an image with known
+  findings suddenly has none. `scan_report.py` checks this.
+- **Time:** the step took 97 seconds at `1574db5`, against 59 seconds for our own image alone at `02d5de4`. One run each, so expect variation.
+- **Not covered:** nothing scans between pushes. A weekly scan would need the workflow on `main`. The scanner also does not see libraries inside
+  Python packages, such as OpenSSL 3.5.10 in `psycopg-binary` and libjpeg-turbo 1.5.3 in `pikepdf`.
 
 ### Known vulnerabilities
 
-The report of `d4f2ae9` had 244 entries for 144 different issues: 2 critical, 65 high, 106 medium and 71 lower or unknown. They do not fail the workflow.
+Entries in the [scan of `1574db5`](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329). One issue can have several entries. None was new.
 
-- **Critical:** `CVE-2026-151128` and `CVE-2026-151129` in Debian's `perl-base`, without a fix. No service uses Perl.
-- **High:** all in Debian's packages, none with a fix listed. Not assessed one by one.
-- **Pillow 13.0.0, medium:** `GHSA-rr9w-vmjp-9cg9`, without a fix. It concerns `ImageMath`, which the application does not use.
-- **pip 25.0.1, 5 medium and 1 low:** the reason for removing pip from the image, which was done after that report.
+| Image | Critical | High | Medium | Low | Negligible | Unknown | Total | Different issues |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Our own | 2 | 65 | 101 | 13 | 55 | 2 | 238 | 138 |
+| `caddy:2.11.9-alpine` | 1 | 61 | 47 | 1 | 0 | 1 | 111 | 61 |
+| `postgres:17.12-alpine` | 1 | 14 | 6 | 0 | 0 | 0 | 21 | 8 |
+| `redis:7.4.12-alpine` | 1 | 38 | 16 | 2 | 0 | 0 | 57 | 26 |
 
-Review them before public use, and move to a newer base image when Debian or Python publishes fixes.
+A review on 2026-12-30 found none that a visitor can exploit in this setup. It was based on our configuration, source code, advisories and one local
+test, not on attack attempts.
+
+**Our own image**
+
+- **Critical:** `CVE-2026-151128` and `CVE-2026-151129` in Debian's `perl-base`. The affected Perl module is not in the image.
+- **High:** 22 different issues, all in Debian's packages, without a fix in Debian 13. Two need watching most:
+  - `CVE-2026-95619` in `libstdc++6`. `pikepdf` uses the affected function. No way for a PDF to trigger it was found, but it is **not ruled out**. It
+    would run only in the isolated PDF process.
+  - `CVE-2026-120664` in OpenSSL. It needs an application that accepts certificate errors, which ours does not.
+- **Python 3.12.16:** 15 issues, 11 of them medium, without a fix for 3.12.
+- **Pillow 13.0.0:** `GHSA-rr9w-vmjp-9cg9`, medium. The fix is planned for 13.1.0. It concerns `ImageMath`, which the application does not use.
+- **Not public yet:** `CVE-2026-147836` and `CVE-2026-147837` in Perl, so they could not be assessed.
+
+**Caddy, PostgreSQL and Redis**
+
+- **Critical:** `CVE-2026-4738` in `zlib` (Caddy and Redis) names a copy inside another program. `CVE-2026-155441` in `krb5-libs` (PostgreSQL) concerns a
+  Kerberos server that we do not run.
+- **Caddy** faces the internet and was built with Go 1.27.3, which has 7 known issues. Go 1.27.5 fixes them, but no Caddy image has it yet.
+- **`GO-2026-6859`,** one of the 7, can crash servers that limit the size of uploads, as our `Caddyfile` does. Caddy's default idle timeouts happen
+  to keep the affected code out of reach. Do not switch them off before Caddy is updated.
+- **PostgreSQL and Redis** are reachable only from the internal network. Newer packages fix some findings, but no rebuilt image exists yet.
+- **Redis 8** got security fixes on 2026-12-08 without a matching 7.4 release. Whether 7.4 is affected is not stated.
+
+**What to do**
+
+1. Before public use, wait for a Caddy image built with Go 1.27.5 or later.
+2. Update Pillow to 13.1.0 when it is released, and the images when fixed ones appear: one at a time, with all tests.
+3. Before public use, check libjpeg-turbo in `pikepdf` and repeat the review.
 
 ## Not covered yet
 

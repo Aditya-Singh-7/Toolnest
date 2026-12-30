@@ -442,7 +442,7 @@ yet.
 - Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
 - An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
 - PDFs with structural damage are refused, even if some viewers can open them.
-- Only direct dependencies are pinned; the packages they pull in are not locked.
+- The Docker image installs locked packages with hashes. An installation from `requirements.txt` pins only the direct ones.
 - A timed-out API request keeps its thread until its own work ends.
 
 ## Verification status
@@ -463,6 +463,9 @@ As of 2026-12-30.
   PostgreSQL, Redis and isolation at `0ecdc89`. See [PHASE3_COMPLETION_REPORT.md](PHASE3_COMPLETION_REPORT.md).
 - **Extract PDF Pages, Delete PDF Pages, the tests with large photos and the file cleanup:** tested the same way at `7c69009`
   ([GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52601516317)).
+- **Docker:** the complete setup, the escape attempts inside the container and scans of all four images passed at `1574db5`
+  ([GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329)), with 522 unit and 73 integration tests in the
+  [backend workflow](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481301). See [../deploy/README.md](../deploy/README.md).
 - **Cloudflare R2:** the whole workflow and cleanup passed with a real bucket and the real time limits, on Windows with SQLite and a
   Redis imitation. See [PDF_PLATFORM.md](PDF_PLATFORM.md#cloudflare-r2). The automated tests use a simulated service.
 - **Pending:** R2 together with PostgreSQL and Redis on Linux, and heavy load. See [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md).
