@@ -75,7 +75,14 @@ def _describe(job: Job) -> SuccessResponse[JobStatus]:
     )
 
 
-@router.post("", status_code=202, responses=_errors(401, 404, 422, 429, 503))
+@router.post(
+    "",
+    status_code=202,
+    responses={
+        200: {"model": SuccessResponse[JobStatus], "description": "The job already exists"},
+        **_errors(400, 401, 404, 413, 422, 429, 503),
+    },
+)
 def create_job(
     request: JobRequest,
     response: Response,
@@ -105,7 +112,7 @@ def create_job(
     return _describe(job)
 
 
-@router.get("/{job_id}", responses=_errors(401, 404, 429))
+@router.get("/{job_id}", responses=_errors(401, 404, 422, 429))
 def get_job(job_id: UUID, token: AccessTokenDep, session: SessionDep) -> SuccessResponse[JobStatus]:
     return _describe(jobs.get_job(session, job_id, token))
 
@@ -121,7 +128,10 @@ def _stream(content: BinaryIO) -> Iterator[bytes]:
 @router.get(
     "/{job_id}/download",
     response_class=StreamingResponse,
-    responses={200: {"content": {"application/pdf": {}}}, **_errors(401, 404, 409, 410, 429, 503)},
+    responses={
+        200: {"content": {"application/pdf": {}}},
+        **_errors(401, 404, 409, 410, 422, 429, 503),
+    },
 )
 def download_output(
     job_id: UUID, token: AccessTokenDep, session: SessionDep, storage: StorageDep
@@ -152,7 +162,7 @@ def download_output(
     )
 
 
-@router.delete("/{job_id}", status_code=204, responses=_errors(401, 404, 429))
+@router.delete("/{job_id}", status_code=204, responses=_errors(401, 404, 422, 429))
 def delete_job(job_id: UUID, token: AccessTokenDep, session: SessionDep) -> None:
     """Remove access to the job immediately. The next cleanup run deletes its files."""
     jobs.delete_job(session, jobs.get_job(session, job_id, token))

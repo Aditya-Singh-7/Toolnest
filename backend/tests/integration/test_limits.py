@@ -17,7 +17,14 @@ from sqlalchemy import func, select, update
 from app.db.models import Job, StoredFile, utcnow
 from tests.integration.test_pipeline import pipeline  # noqa: F401  (a fixture)
 from tests.integration.test_processes import start, stop  # noqa: F401  (a fixture)
-from tests.support import add_photo, make_inflating_pdf, make_large_photo, make_photo_pdf
+from tests.support import (
+    add_photo,
+    make_inflating_pdf,
+    make_large_photo,
+    make_pdf,
+    make_photo_pdf,
+    read_pages,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -101,6 +108,39 @@ def test_photo_that_needs_too_much_memory_is_left_alone(pipeline, start):  # noq
     assert pipeline.wait(*pipeline.submit(), seconds=60)["status"] == "completed"
     stop(worker)
     assert list(pipeline.settings.work_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "parameters"),
+    [
+        ("rotate-pdf", {"angle": 90}),
+        ("compress-pdf", {}),
+        ("extract-pdf-pages", {"pages": "1-190"}),
+        ("delete-pdf-pages", {"pages": "1"}),
+    ],
+)
+def test_result_over_the_size_limit_is_named_as_such(pipeline, tool, parameters):  # noqa: F811
+    """With the real tools. The system refuses to write more than the limit, before we can look."""
+    pipeline.settings.max_output_bytes = 4096
+    large = make_photo_pdf() if tool == "compress-pdf" else make_pdf((0,) * 200)
+    job_id, headers = pipeline.submit(large, tool, **parameters)
+    pipeline.runner.run(job_id)
+    job = pipeline.status(job_id, headers)
+    assert (job["status"], job["output_size_bytes"]) == ("failed", None)
+    assert pipeline.download(job_id, headers).status_code == 409
+    assert list(pipeline.settings.work_dir.iterdir()) == []
+    with pipeline.database.transaction() as session:
+        assert session.scalar(select(Job.retry_count)) == 0
+        assert session.scalar(select(func.count()).select_from(StoredFile)) == 1
+
+    # Only the size is to blame: a small result passes under the same limit.
+    small_id, small_headers = pipeline.submit(make_pdf((0, 0)))
+    pipeline.runner.run(small_id)
+    assert pipeline.status(small_id, small_headers)["status"] == "completed"
+    assert read_pages(pipeline.download(small_id, small_headers).content) == [(100, 90), (101, 90)]
+
+    # Last, so that everything above is known to hold if only the message is wrong.
+    assert job["error"]["code"] == "output_too_large"
 
 
 LIMITED = """

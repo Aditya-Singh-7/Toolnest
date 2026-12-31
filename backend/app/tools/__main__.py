@@ -3,6 +3,7 @@
 Imports only the tools, never settings or the database.
 """
 
+import errno
 import json
 import os
 import sys
@@ -53,6 +54,9 @@ def main() -> None:
         )
     except ToolError as exc:
         error = exc.code
+    except OSError as exc:
+        # The system refuses to write more than RLIMIT_FSIZE allows.
+        error = "output_too_large" if exc.errno == errno.EFBIG else "processing_failed"
     except Exception:
         error = "processing_failed"
     result.write_text(json.dumps({"error": error}), encoding="utf-8")

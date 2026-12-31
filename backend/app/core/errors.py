@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 # Python 3.13 renamed these HTTPStatus members; clients need the same code on every version.
 _STABLE_CODES = {413: "content_too_large", 422: "unprocessable_content"}
 
+# A field's name can come from the request. Without limits, a small request with many or long names
+# would get an answer several times its size.
+_MAX_DETAILS = 20
+_MAX_FIELD_LENGTH = 64
+
 
 class AppError(Exception):
     """An expected failure whose code and message are safe to show to clients."""
@@ -50,11 +55,16 @@ def _http_error(_: Request, exc: HTTPException) -> JSONResponse:
     return error_response(exc.status_code, code, message, headers=headers)
 
 
+def _field_name(location: tuple[int | str, ...]) -> str:
+    name = ".".join(str(part) for part in location)
+    return name if len(name) <= _MAX_FIELD_LENGTH else name[: _MAX_FIELD_LENGTH - 3] + "..."
+
+
 def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
     # Rejected input is deliberately not echoed back.
     details = [
-        ErrorDetail(field=".".join(str(part) for part in error["loc"]), message=error["msg"])
-        for error in exc.errors()
+        ErrorDetail(field=_field_name(error["loc"]), message=error["msg"])
+        for error in exc.errors()[:_MAX_DETAILS]
     ]
     return error_response(422, "validation_error", "Request validation failed", details=details)
 
