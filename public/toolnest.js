@@ -206,7 +206,17 @@ function json(t){
 const IMPL={'merge-pdf':merge,'compress-pdf':compress,'image-converter':imgTool,'image-compressor':imgTool,'image-resizer':imgTool,'word-counter':words,'json-formatter':json};
 const CP=s=>navigator.clipboard.writeText(s).then(()=>toast('Copied'),()=>toast('Copy was blocked by your browser'));
 document.addEventListener('click',e=>{const c=e.target.closest('[data-cp]');if(c)CP(c.dataset.cp)});
-const mb=$('#mb');if(mb)mb.onclick=()=>$('.nav').classList.toggle('open');
+/* Tool menu on phones and tablets: search plus one collapsible group per category. Built on first use, after React has hydrated the header. */
+const mb=$('#mb');
+function buildMenu(){const p=location.pathname,cur=T.find(t=>p==='/'+t.id+'/'),here=h=>p===h?' aria-current="page"':'',m=document.createElement('nav');m.className='mnav';m.id='mnav';m.setAttribute('aria-label','All tools by category');
+ m.innerHTML=`<input class="search" type="search" placeholder="Search ${T.length} tools" aria-label="Search tools" autocomplete="off"><a class="mn-all" href="/tools/"${here('/tools/')}>Browse all tools →</a>${Object.keys(CS).map(k=>{const l=T.filter(t=>t.c===k),h='/'+CS[k]+'/';return `<details data-c="${k}"${cur?.c===k||p===h?' open':''}><summary><span class="dotc"></span>${CAT[k]}<small>${l.length}</small></summary><div class="mn-l">${l.map(t=>`<a href="/${t.id}/"${here('/'+t.id+'/')}><span class="ic">${ic(t)}</span>${t.n}</a>`).join('')}<a class="mn-v" href="${h}"${here(h)}>View all ${CAT[k]} →</a></div></details>`}).join('')}<p class="note" role="status" hidden>No tools found. Try a different word.</p>`;
+ const q=$('.search',m),gs=[...m.querySelectorAll('details')],was=gs.map(g=>g.open);let on=false;
+ q.oninput=()=>{const w=q.value.toLowerCase().split(/\s+/).filter(Boolean);let n=0;if(w.length&&!on)gs.forEach((g,i)=>was[i]=g.open);
+  gs.forEach((g,i)=>{let c=0;g.querySelectorAll('.mn-l a:not(.mn-v)').forEach(a=>{const t=T.find(x=>a.pathname==='/'+x.id+'/'),s=(t.n+' '+t.d+' '+CAT[t.c]).toLowerCase(),ok=w.every(x=>s.includes(x));a.hidden=!ok;c+=ok});n+=c;g.hidden=!c;$('small',g).textContent=c;$('.mn-v',g).hidden=w.length>0;if(w.length)g.open=c>0;else if(on)g.open=was[i]});
+  on=w.length>0;$('.note',m).hidden=n>0};
+ $('.nav').appendChild(m);mb.setAttribute('aria-controls','mnav')}
+function menu(open){if(open&&!$('#mnav'))buildMenu();$('.nav').classList.toggle('open',open);mb.setAttribute('aria-expanded',open);mb.setAttribute('aria-label',open?'Close menu':'Open menu')}
+if(mb){mb.onclick=()=>menu(!$('.nav').classList.contains('open'));document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('.nav.open')){menu(false);mb.focus()}})}
 const dlText=(s,n)=>{const u=URL.createObjectURL(new Blob([s],{type:'text/plain'}));urls.push(u);const a=document.createElement('a');a.href=u;a.download=n;a.click()};
 const pgs=(s,n)=>{const set=new Set();parseRanges(s,n).forEach(([a,b])=>{for(let i=a;i<=b;i++)set.add(i-1)});return[...set].sort((x,y)=>x-y)};
 function tx(t,o){page(t,`<div class="panel"><div class="two"><label>${o.lab||'Input'}<textarea id="i"></textarea></label><label>Output<textarea id="o" readonly></textarea></label></div>${o.opts||''}<div class="row">${o.btns.map((b,k)=>`<button ${k?'':'class="pri"'} data-k="${k}">${b[0]}</button>`).join('')}<button id="cp">Copy output</button><button id="dl">Download</button><button id="cl">Clear</button></div><div id="msg" aria-live="polite"></div></div>`,['Paste or type your input.','Choose an action.','Copy or download the result.'],o.faq||['Is my text uploaded?','No. It is processed in your browser.']);
