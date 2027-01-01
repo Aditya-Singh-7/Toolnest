@@ -33,5 +33,13 @@ it says otherwise.
 1. **The sandbox is a preview feature.** Google gives no guarantee, and only a real service can prove it works with this image.
 2. Whoever has a download link can use it for up to 5 minutes, without the token.
 3. The bytes of an upload that never arrives stay counted against the visitor's hour.
-4. `CVE-2026-95619`, `CVE-2026-147836` and `CVE-2026-147837` are unresolved, as listed in `deploy/known-vulnerabilities.txt`. The backup image is not scanned yet.
+4. `CVE-2026-95619`, `CVE-2026-147836` and `CVE-2026-147837` are unresolved, as listed in `deploy/known-vulnerabilities.txt`. For the two
+   `CVE-2026-1478..` entries there is now evidence that they do not apply: see `deploy/README.md`.
 5. No external monitoring or alert by e-mail is set up, apart from the budget.
+6. **Backup image:** CI now scans it. The first scan marked 30 entries as new: 1 critical, 19 high, 8 medium, 1 low, 1 unknown.
+   - It is built on the PostgreSQL image that `deploy/README.md` already covers, including its critical entry, `CVE-2026-155441`.
+   - Added are `rclone` 1.76.0 and `age` 1.4.0, built with Go 1.27.4. The OSV database lists known issues for Go (fixed in 1.27.5) and for
+     libraries in them. They concern web, SSH and SFTP servers, proxies, OpenPGP, telemetry, and large answers from a server.
+   - The job runs no server, takes nothing from visitors, and talks only to our database and R2. **No path for a visitor was found.** This comes
+     from advisories and our code; the scan's own list was not compared line by line, so its entries stay marked as new.
+   - Alpine had no newer `rclone` on 1 January 2027. Rebuild the image when it does.
