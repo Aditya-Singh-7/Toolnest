@@ -14,7 +14,7 @@ The backend runs in two ways from one code base. Settings choose between them; n
 The defaults are the VPS version. Its exact state before this work is the tag
 `vps-backend-baseline-2027-01-01`.
 
-**Status: built and tested with stand-ins for Google, and with the real R2. Nothing is deployed.**
+**Status: runs on staging at Google. The website is not online, and nothing is public.**
 
 ## The way of a job
 
@@ -51,7 +51,7 @@ Cloud Scheduler ── every 15 minutes: worker /internal/cleanup; every night: 
 
 ## Limits on size and cost
 
-- API: at most 3 instances, 40 requests each, 1 CPU, 512 MiB.
+- API: at most 3 instances (staging 2), 40 requests each, 1 CPU, 512 MiB.
 - Worker: at most 5 instances, **one job each**, 1 CPU, 2 GiB. Cloud Tasks sends at most 5 at once.
 - Database connections: at most 3 × 5 + 5 × 2 = 25. Both use Neon's direct address, because its pooler refuses the
   statement timeout that is set for every connection.
@@ -59,7 +59,7 @@ Cloud Scheduler ── every 15 minutes: worker /internal/cleanup; every night: 
 
 The 2 GiB hold `/tmp`, which is memory on Cloud Run: up to 25 MB of input, 100 MB of output, and a tool that may use 1 GiB.
 
-## PDF isolation: to be proven on Cloud Run
+## PDF isolation
 
 PDFs come from strangers, so the process that opens one must not reach anything else. The VPS version uses Landlock, which
 Cloud Run does not offer according to an independent test. Google's own answer is
@@ -67,7 +67,8 @@ Cloud Run does not offer according to an independent test. Google's own answer i
 variables, no credentials, read-only files. **They are a preview feature, without Google's usual guarantees.**
 
 - A sandbox can read its container's files. That is why an instance never has two jobs, and holds no secret in a file.
-- At start the worker tries to break out: network, metadata server, writing, environment. If anything works, **it does not start**.
+- The job's own folder is mounted at its own path, because a sandbox cannot create a new one.
+- At start the worker tries to break out: network, metadata server, writing, environment, files of other jobs. If anything works, **it does not start**.
 - After a timeout the instance is replaced, since what still runs in a sandbox cannot be seen.
 
-If the sandbox does not work out, the worker can stay on a VPS with Landlock. Do not switch the check off.
+It works on staging since 1 January 2027. If Google changes the feature, the worker can stay on a VPS with Landlock. Do not switch the check off.

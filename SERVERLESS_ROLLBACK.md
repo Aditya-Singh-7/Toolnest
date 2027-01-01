@@ -6,7 +6,7 @@ From the fastest to the most complete. None deletes data.
 | --- | --- | --- |
 | A cloud tool misbehaves | Build the site without that tool's `..._BACKEND_PILOT=true` and deploy it | The tool works in the browser again, as on today's site |
 | Everything in the cloud misbehaves | Build without `BACKEND_IN_PRODUCTION`, or choose the earlier deployment in Cloudflare Pages | No page contacts the API |
-| A bad release of the API or worker | `bash deploy.sh rollback` | The release before it gets all traffic |
+| A bad release of the API or worker | `bash deploy.sh rollback` | The newest earlier release that worked gets all traffic. Tried on staging |
 | Costs or abuse | `gcloud tasks queues pause NAME-jobs`, then set `--max-instances` lower | Jobs wait in the database |
 | The database is damaged | Neon's restore (6 hours on the free plan), or the encrypted backup | See below |
 | The whole approach fails | Deploy tag `vps-backend-baseline-2027-01-01` as in `deploy/README.md` | The VPS version as it was |
