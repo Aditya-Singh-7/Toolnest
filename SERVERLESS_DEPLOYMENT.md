@@ -66,6 +66,9 @@ Never send keys in a chat or put them in Git. `deploy.sh secret NAME` asks for e
 - [x] `deploy.sh rollback` and the way back.
 - [ ] **The website is not online.** First switch on Cloudflare Access: Workers & Pages > `toolnest-staging` > Settings > Access policy. Then build, and
       `npx wrangler pages deploy out --project-name toolnest-staging --branch staging`. The switch protects such preview addresses, **not** `toolnest-staging.pages.dev` itself, so never deploy without `--branch staging`.
+- [ ] **The API is closed to strangers** (since 1 January 2027) and the alert for it is paused, because Cloudflare Access protects only the website. `bash deploy.sh release`
+      opens it again, and `bash deploy.sh alerts` restarts the alert. Once open, anybody who knows its address can use it, within the limits for each visitor.
+      Closing it: `gcloud run services remove-iam-policy-binding toolnest-staging-api --region asia-southeast1 --member allUsers --role roles/run.invoker`.
 - [ ] Firefox, Safari, a real phone, and uploads from two different networks.
 - [ ] A warning by e-mail arrived.
 
