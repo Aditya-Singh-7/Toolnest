@@ -376,12 +376,12 @@ The [scan of `55f3efa`](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/
 - **Limits:** the base image was examined, not the finished one. The 14 were found by repeating the scan with the same scanner and pinned images; their number and severity match the warning of the run.
 - **No update:** Debian has no fixed `perl-base`, not even in unstable. Adding the modules would only add unused code, and removing `perl-base` could break Debian's tools. Update the Python image when one with the fixes exists.
 - **Still reported:** the 14 remain in every full report. Only the mark "new" goes. Review them again if an image ever contains one of these modules.
-- **Still unresolved:** `CVE-2026-95619` needs the security review. `CVE-2026-147836` and `CVE-2026-147837`, also in Perl, are not part of this assessment: see the next section.
+- **Still unresolved:** `CVE-2026-95619` needs the security review. `CVE-2026-147836` and `CVE-2026-147837`, also in Perl, have a section of their own below.
 
 ### Two Perl entries that were not public
 
 Debian has since published what [`CVE-2026-147836`](https://security-tracker.debian.org/tracker/CVE-2026-147836) and [`CVE-2026-147837`](https://security-tracker.debian.org/tracker/CVE-2026-147837) are: a crafted YAML text keeps Perl's module YAML::Tiny,
-or its copy CPAN::Meta::YAML, busy for a very long time. **Evidence says not applicable; they stay listed as open until the owner has confirmed that.**
+or its copy CPAN::Meta::YAML, busy for a very long time. **Status: not applicable**, confirmed by the owner on 1 January 2027. Every full report still shows them.
 
 - **Evidence:** in our finished image, `perl` cannot load CPAN::Meta::YAML, YAML::Tiny or CPAN::Meta, and no Perl file with YAML in its name was found. The application never starts Perl.
 - **Fix:** YAML::Tiny 1.78, and Perl 5.44.0-4 in Debian unstable. Debian calls it a minor issue and plans no separate update for Debian 13.

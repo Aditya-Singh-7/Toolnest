@@ -29,6 +29,9 @@ WORKER_MAX_INSTANCES=5
 QUEUE_MAX_CONCURRENT=5
 QUEUE_MAX_PER_SECOND=5
 
+# --- Warnings by e-mail when something fails: bash deploy.sh alerts ---
+ALERT_EMAIL=
+
 # --- Budget alert: an e-mail, not a limit. Google keeps charging after it ---
 # gcloud billing accounts list. Leave empty to create no alert
 BILLING_ACCOUNT=

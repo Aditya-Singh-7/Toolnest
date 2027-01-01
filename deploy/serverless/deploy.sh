@@ -5,6 +5,7 @@
 #   bash deploy.sh secret NAME        stores a secret that you type or pipe in, without showing it
 #   bash deploy.sh release            builds, migrates and deploys the worker, then the API
 #   bash deploy.sh schedule           cleanup, backup and backup check
+#   bash deploy.sh alerts             watches the API and the logs, with e-mail if ALERT_EMAIL is set
 #   bash deploy.sh verify             proves from outside that it works and that the worker is private
 #   bash deploy.sh rollback           the release before this one
 # SETTINGS names another settings file. IMAGE deploys an image that exists, by its digest.
@@ -215,6 +216,45 @@ schedule() {
   done
 }
 
+# Without ALERT_EMAIL, problems appear only under Monitoring > Alerting in Google's console.
+alerts() {
+  local channels= check host; host=$(api_url); host=${host#https://}
+  if [ -n "${ALERT_EMAIL:-}" ]; then
+    channels=$(g beta monitoring channels list --filter "displayName=\"$NAME\"" --format 'value(name)' | tr -d '\r' | head -n 1)
+    [ -n "$channels" ] || channels=$(g beta monitoring channels create --display-name "$NAME" --type email \
+      --channel-labels "email_address=$ALERT_EMAIL" --format 'value(name)' | tr -d '\r')
+  fi
+  # Asks only whether the API runs, so the database can still go to sleep.
+  find_check() { g monitoring uptime list-configs --filter "displayName=\"$NAME-api\"" --format 'value(name)' | tr -d '\r' | head -n 1; }
+  check=$(find_check)
+  if [ -z "$check" ]; then
+    g monitoring uptime create "$NAME-api" --resource-type uptime-url --resource-labels "host=$host,project_id=$PROJECT" \
+      --protocol https --path /api/v1/health --period 5 --timeout 30 --regions asia-pacific,europe,usa-iowa
+    check=$(find_check)
+  fi
+  policy "$NAME: the API does not answer" "$channels" '"conditionThreshold": {
+    "filter": "resource.type = \"uptime_url\" AND metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.labels.check_id = \"'"${check##*/}"'\"",
+    "aggregations": [{"alignmentPeriod": "600s", "perSeriesAligner": "ALIGN_NEXT_OLDER", "crossSeriesReducer": "REDUCE_COUNT_FALSE", "groupByFields": ["resource.label.*"]}],
+    "comparison": "COMPARISON_GT", "thresholdValue": 1, "duration": "300s", "trigger": {"count": 1}}' ''
+  # Failed backups, backup checks and schedules, workers that do not start, and what the application calls an error.
+  local own="resource.labels.service_name:\\\"$NAME-\\\" OR resource.labels.job_name:\\\"$NAME-\\\" OR resource.labels.job_id:\\\"$NAME-\\\""
+  policy "$NAME: errors in the log" "$channels" '"conditionMatchedLog": {
+    "filter": "('"$own"') AND (severity>=ERROR OR jsonPayload.level=\"ERROR\") AND NOT logName:\"cloudaudit\""}' \
+    ', "alertStrategy": {"notificationRateLimit": {"period": "3600s"}, "autoClose": "86400s"}'
+  echo "Watching $host${channels:+, with e-mail}"
+}
+
+# policy NAME CHANNEL CONDITION STRATEGY: replaces the one of the same name.
+policy() {
+  local old file; file=$(mktemp)
+  printf '{"displayName": "%s", "combiner": "OR", "conditions": [{"displayName": "%s", %s}]%s%s}' "$1" "$1" "$3" "$4" \
+    "${2:+, \"notificationChannels\": [\"$2\"]}" > "$file"
+  old=$(g monitoring policies list --filter "displayName=\"$1\"" --format 'value(name)' | tr -d '\r')
+  g monitoring policies create --policy-from-file "$file" > /dev/null
+  rm -f "$file"
+  for name in $old; do g monitoring policies delete "$name"; done
+}
+
 verify() {
   local api worker code bad=0; api=$(api_url); worker=$(worker_url)
   expect() {
@@ -248,16 +288,19 @@ verify() {
 
 rollback() {
   for name in worker api; do
-    local previous
+    local current previous
+    current=$(g run services describe "$NAME-$name" --region "$REGION" --format 'value(status.traffic[0].revisionName)')
+    # The newest one that is older than the one in use and has worked: a release that never started is kept too.
     previous=$(g run revisions list --service "$NAME-$name" --region "$REGION" --sort-by '~metadata.creationTimestamp' \
-      --format 'value(metadata.name)' --limit 2 | sed -n 2p)
-    [ -n "$previous" ] || fail "$NAME-$name has no earlier release"
+      --format 'csv[no-heading](metadata.name,status.conditions.filter("type=Ready").extract("status").flatten())' | tr -d '\r' \
+      | awk -F, -v now="$current" 'seen && $2 == "True" && !n++ { print $1 } $1 == now { seen = 1 }')
+    [ -n "$previous" ] || fail "$NAME-$name has no earlier release that worked"
     g run services update-traffic "$NAME-$name" --region "$REGION" --to-revisions "$previous=100"
   done
   echo "Migrations stay: they only add. 'release' sends new releases no traffic until: gcloud run services update-traffic NAME --to-latest"
 }
 
 case "${1:-} $#" in
-  "check 1" | "setup 1" | "release 1" | "schedule 1" | "verify 1" | "rollback 1" | "secret 2") "$@" ;;
+  "check 1" | "setup 1" | "release 1" | "schedule 1" | "alerts 1" | "verify 1" | "rollback 1" | "secret 2") "$@" ;;
   *) sed -n '2,10p' "$0" >&2; exit 2 ;;
 esac

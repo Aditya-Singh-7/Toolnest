@@ -33,8 +33,7 @@ it says otherwise.
 1. **The sandbox is a preview feature.** Google gives no guarantee, and only a real service can prove it works with this image.
 2. Whoever has a download link can use it for up to 5 minutes, without the token.
 3. The bytes of an upload that never arrives stay counted against the visitor's hour.
-4. `CVE-2026-95619`, `CVE-2026-147836` and `CVE-2026-147837` are unresolved, as listed in `deploy/known-vulnerabilities.txt`. For the two
-   `CVE-2026-1478..` entries there is now evidence that they do not apply: see `deploy/README.md`.
+4. `CVE-2026-95619` in `libstdc++6` is unresolved: see `deploy/README.md`. It needs the independent review.
 5. No external monitoring or alert by e-mail is set up, apart from the budget.
 6. **Backup image:** CI now scans it. The first scan marked 30 entries as new: 1 critical, 19 high, 8 medium, 1 low, 1 unknown.
    - It is built on the PostgreSQL image that `deploy/README.md` already covers, including its critical entry, `CVE-2026-155441`.
