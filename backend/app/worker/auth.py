@@ -1,9 +1,11 @@
 """Who may call the worker service: only Cloud Tasks and Cloud Scheduler.
 
 Cloud Run itself refuses everyone without the invoker role, before a request reaches this process.
-It checks the token's signature and audience, and then replaces the signature. So this is a second
-check, which would also hold if the service were ever made public by mistake: a token that still has
-a signature is verified against Google's keys.
+It checks the token's signature and audience, and then replaces the signature. What is left to check
+here is who calls and what for, so that Cloud Tasks cannot clean up and Scheduler cannot run jobs.
+
+This does not replace the invoker role. If the service were made public, a made-up token that claims
+to have lost its signature could pass. "deploy.sh verify" checks that it is not public.
 """
 
 import logging

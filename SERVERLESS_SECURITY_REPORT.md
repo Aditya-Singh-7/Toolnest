@@ -6,7 +6,7 @@ it says otherwise.
 | Topic | How it works | State |
 | --- | --- | --- |
 | Worker is private | No public access; Cloud Run admits only two named accounts | Set in `deploy.sh`; **not yet seen on Google** |
-| Second check in the worker | Signature, audience, issuer, expiry and account of the token. Cloud Tasks cannot clean up, Scheduler cannot run jobs | Tested with 11 kinds of wrong token |
+| Second check in the worker | Audience, issuer, expiry and account of the token. Cloud Tasks cannot clean up, Scheduler cannot run jobs. Cloud Run checks the signature and removes it, so **this does not protect a worker that was made public** | Tested with 11 kinds of wrong token |
 | `X-CloudTasks-*` headers | Never used: anybody can send them | By design |
 | Upload links | One key, one size, one type, once, 5 minutes | Tested, **and by hand on the real R2**: every change was refused |
 | Files that are not PDFs | Name and type before the upload, ending before the job, beginning in the worker | Tested |

@@ -24,6 +24,7 @@ from app.db.models import Counter, Job, StoredFile, UploadPlace, utcnow
 from app.services import limits
 from app.services.cleanup import STORAGE_ALLOWANCE_SECONDS
 from app.services.limits import DatabaseStore, Limits, Refusal
+from app.worker import http as worker_http
 from app.worker import sandbox
 from app.worker.auth import REMOVED, CallerCheck
 from app.worker.cloud_tasks import CloudTasksQueue
@@ -489,6 +490,26 @@ def test_one_job_at_a_time(cloud, monkeypatch):
     answer = cloud.deliver(second)
     leave.set()
     thread.join()
+    assert (answer.status_code, answer.json()["error"]["code"]) == (503, "worker_busy")
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("unexpected")])
+def test_after_a_forced_stop_no_other_job_starts(cloud, monkeypatch, error):
+    """What still runs in a stopped sandbox could read the next visitor's file."""
+    replaced = []
+    monkeypatch.setattr(worker_http, "_replace_instance", lambda: replaced.append(True))
+    monkeypatch.setattr(sandbox, "must_replace_process", threading.Event())
+    first, second = cloud.submit()[0], cloud.submit()[0]
+
+    def run(self, job_id):
+        sandbox.must_replace_process.set()
+        if error:
+            raise error
+
+    monkeypatch.setattr(worker_http.JobRunner, "run", run)
+    cloud.deliver(first)
+    assert replaced == [True]
+    answer = cloud.deliver(second)
     assert (answer.status_code, answer.json()["error"]["code"]) == (503, "worker_busy")
 
 

@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import ConfigurationError, Settings, get_settings
@@ -97,16 +97,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.post(RUN_JOB_PATH, status_code=204)
-    def run_job(body: RunJob, request: Request, after: BackgroundTasks) -> None:
+    def run_job(body: RunJob, request: Request) -> None:
         app.state.check_caller(request, settings.tasks_service_account)
         if not places.acquire(blocking=False):
             raise AppError(503, "worker_busy", "Another job is running", {"Retry-After": "5"})
         try:
             runner.run(str(body.job_id))
         finally:
-            places.release()
-        if sandbox.must_replace_process.is_set():
-            after.add_task(_replace_instance)
+            if sandbox.must_replace_process.is_set():
+                # Keeps its place, so no other job starts here. This request is still answered.
+                _replace_instance()
+            else:
+                places.release()
         # Sent again although it is being processed: its worker may have died. Cloud Tasks asks
         # until the job has ended, or has taken so long that it can be given to this worker.
         with database.transaction() as session:
