@@ -10,6 +10,7 @@ environment or credentials, with a read-only file system and only its own folder
 
 import contextlib
 import json
+import logging
 import os
 import select
 import stat
@@ -26,6 +27,8 @@ from typing import Any
 from app.core.config import BACKEND_DIR, ConfigurationError, Settings
 from app.tools.base import RESULT_NAME, ToolError, ToolLimits
 
+logger = logging.getLogger(__name__)
+
 # Everything the child needs from the parent's environment. Never add settings here.
 _PASSED_VARIABLES = ("PATH", "SYSTEMROOT", "LANG", "LC_ALL")
 COMMAND = [sys.executable, "-P", "-m", "app.tools"]
@@ -35,16 +38,15 @@ CANCEL_CHECK_SECONDS = 1.0
 
 
 CLOUD_RUN_SANDBOX = "/usr/local/gcp/bin/sandbox"
-# Where the process finds its folder inside a Cloud Run sandbox.
-_MOUNT = Path("/mnt/job")
 REQUEST_NAME = "request.json"
 # Set when a Cloud Run sandbox was stopped by force. Whether everything in it ended is not known, so
 # this process must not take another visitor's file.
 must_replace_process = threading.Event()
 
-# Tries what a sandbox must prevent, and reports what was possible.
+# Tries what a sandbox must prevent, and reports what was possible. Gets its own folder, and a file
+# outside of it like those of another job.
 _PROBE = """
-import os, pathlib, socket
+import os, pathlib, socket, sys
 found = []
 for address in (("169.254.169.254", 80), ("1.1.1.1", 443)):
     try:
@@ -60,33 +62,44 @@ for folder in ("/", "/var", "/opt/toolnest/backend"):
         pass
 if os.environ.keys() & {"DATABASE_URL", "HEALTH_TOKEN", "R2_SECRET_ACCESS_KEY", "K_SERVICE"}:
     found.append("environment")
-pathlib.Path("/mnt/job/probe").write_text(",".join(found) or "isolated")
+if pathlib.Path(sys.argv[2]).exists():
+    found.append("files of other jobs")
+pathlib.Path(sys.argv[1], "probe").write_text(",".join(found) or "isolated")
 """
 
 
 def _sandbox_command(directory: Path, *command: str) -> list[str]:
-    mount = f"type=bind,source={directory},destination={_MOUNT}"
+    # At its own path, which exists: in a read-only file system a sandbox cannot create one. The
+    # rest of /tmp is hidden from it.
+    mount = f"type=bind,source={directory},destination={directory}"
     variables = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(BACKEND_DIR)}
-    variables |= {name: str(_MOUNT) for name in ("TMPDIR", "HOME")}
+    variables |= {name: str(directory) for name in ("TMPDIR", "HOME")}
     options = [part for item in variables.items() for part in ("--env", "=".join(item))]
-    return [CLOUD_RUN_SANDBOX, "do", "--mount", mount, *options, "--", sys.executable, *command]
+    start = [CLOUD_RUN_SANDBOX, "do", "--stdin=false", "--mount", mount]
+    return [*start, *options, "--", sys.executable, *command]
 
 
 def check_cloud_run_sandbox(settings: Settings) -> None:
     """Refuse to start unless a sandbox works and keeps in what it must."""
     settings.work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.TemporaryDirectory(dir=settings.work_dir) as name:
+    with (
+        tempfile.TemporaryDirectory(dir=settings.work_dir) as name,
+        tempfile.NamedTemporaryFile(dir=settings.work_dir) as other,
+    ):
         try:
             subprocess.run(  # noqa: S603
-                _sandbox_command(Path(name), "-P", "-c", _PROBE),
+                _sandbox_command(Path(name), "-P", "-c", _PROBE, name, other.name),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 timeout=30,
                 check=True,
             )
             report = Path(name, "probe").read_text()
         except (OSError, subprocess.SubprocessError) as exc:
+            # From Google's program and our own probe, so there is nothing of a visitor in it.
+            reason = (getattr(exc, "stderr", None) or b"").decode(errors="replace")[-1000:]
+            logger.error("No Cloud Run sandbox", extra={"fields": {"reason": reason}})
             raise ConfigurationError(
                 f"PDF processing cannot be isolated: no Cloud Run sandbox ({type(exc).__name__})"
             ) from None
@@ -138,12 +151,11 @@ def run_tool(
     target.touch(mode=0o600)
     result.touch(mode=0o600)
     in_sandbox = settings.isolation == "cloud_run_sandbox"
-    inside = _MOUNT if in_sandbox else directory
     request = {
         "tool": tool,
         "parameters": parameters,
-        "source": str(inside / source.name),
-        "target": str(inside / target.name),
+        "source": str(source),
+        "target": str(target),
         "limits": asdict(ToolLimits(max_pdf_pages=settings.max_pdf_pages)),
         "memory_bytes": settings.job_memory_limit_mb * 1024 * 1024,
         "cpu_seconds": settings.job_timeout_seconds + 5,
@@ -167,7 +179,7 @@ def run_tool(
     if in_sandbox:
         (directory / REQUEST_NAME).write_bytes(message)
         message = b""
-        command = _sandbox_command(directory, *COMMAND[1:], str(_MOUNT / REQUEST_NAME))
+        command = _sandbox_command(directory, *COMMAND[1:], str(directory / REQUEST_NAME))
     deadline = time.monotonic() + settings.job_timeout_seconds
     with subprocess.Popen(  # noqa: S603
         command,

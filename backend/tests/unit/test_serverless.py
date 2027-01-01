@@ -640,3 +640,5 @@ def test_sandbox_command_passes_on_no_settings(monkeypatch, tmp_path):
     assert "--allow-egress" not in command and "--write" not in command
     assert command[:2] == ["/usr/local/gcp/bin/sandbox", "do"]
     assert command[command.index("--") + 2 :] == ["-m", "app.tools"]
+    # Cloud Run cannot mount at a path that does not exist in the image.
+    assert f"type=bind,source={tmp_path},destination={tmp_path}" in command
