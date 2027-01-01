@@ -223,7 +223,7 @@ verify() {
   status() { curl -s -o /dev/null -m 60 -w '%{http_code}' "$@"; }
   expect "API answers" "$(status "$api/api/v1/health")" 200
   expect "the worker refuses strangers" "$(status "$worker/health")" 403
-  expect "the worker refuses a made-up token" "$(status -X POST -H 'Authorization: Bearer a.b.c' "$worker/internal/cleanup")" 401
+  expect "the worker refuses a made-up token" "$(status -X POST -d '' -H 'Authorization: Bearer a.b.c' "$worker/internal/cleanup")" 401
   expect "no documentation in production" "$(status "$api/openapi.json")" 404
   expect "diagnostics need their token" "$(status "$api/api/v1/health/database")" 401
   # From a file, so that no process list shows the token.
