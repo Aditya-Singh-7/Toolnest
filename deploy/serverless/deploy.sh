@@ -40,8 +40,17 @@ check() {
   command -v gcloud > /dev/null || fail "gcloud is not installed"
   [ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)')" ] || fail "Sign in first: gcloud auth login"
   g projects describe "$PROJECT" > /dev/null || fail "No access to project $PROJECT"
-  [ "$(g billing projects describe "$PROJECT" --format='value(billingEnabled)')" = True ] \
-    || { echo "Billing is off. Cloud Run, Cloud Tasks and Cloud Scheduler need it, even within the free tier"; bad=1; }
+  # All users of gcloud share one quota for this question, so it is sometimes refused for a moment.
+  local billing=
+  for _ in 1 2 3 4 5; do
+    billing=$(g billing projects describe "$PROJECT" --format='value(billingEnabled)' 2> /dev/null) && break
+    sleep 10
+  done
+  case "$billing" in
+    True) ;;
+    "") echo "Google did not say whether billing is on. Try again in a minute"; bad=1 ;;
+    *) echo "Billing is off. Cloud Run, Cloud Tasks and Cloud Scheduler need it, even within the free tier"; bad=1 ;;
+  esac
   for name in $SECRETS; do
     g secrets versions describe latest --secret "$NAME-$name" > /dev/null 2>&1 || { echo "Secret without a value: $name"; bad=1; }
   done
