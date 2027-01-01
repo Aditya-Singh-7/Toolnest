@@ -264,6 +264,12 @@ jobs:
         if: failure()
         run: docker compose ps --all; docker compose logs --no-color --tail 60
 
+      - name: Backup and restore of the serverless version
+        if: ${{ !cancelled() }}
+        run: |
+          docker build -q -t "toolnest-backup:$IMAGE_TAG" serverless/backup
+          bash serverless/backup/test.sh "toolnest-backend:$IMAGE_TAG" "toolnest-backup:$IMAGE_TAG"
+
       # What it finds is information only, for now: new findings are marked, see scan_report.py. A scan
       # that does not work is a failure, because an empty report would look like good news. The scanner
       # has no access to Docker. It gets copies of our three images, runs as the owner of those, and
@@ -274,8 +280,7 @@ jobs:
         run: |
           reports="$RUNNER_TEMP/grype"
           mkdir "$reports"
-          # The backup job of the serverless version is not part of this setup, but it holds the database's password.
-          docker build -q -t "toolnest-backup:$IMAGE_TAG" serverless/backup
+          # The backup image was built in the step before. It is not part of this setup, but it holds the database's password.
           for name in backend caddy backup; do docker save "toolnest-$name:$IMAGE_TAG" -o "$RUNNER_TEMP/$name.tar"; done
           docker compose config --format json > "$RUNNER_TEMP/compose.json"
           images=()

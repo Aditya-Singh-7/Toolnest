@@ -20,12 +20,4 @@ The browser version of every tool stays in the site, so the first two always wor
 
 ## Restoring a backup
 
-Copy it from the backup bucket to a computer with the private key:
-
-```bash
-age --decrypt --identity toolnest-backup.key --output copy.dump toolnest-DATE.dump.age
-pg_restore --no-owner --no-privileges --exit-on-error --single-transaction -d "$NEW_DATABASE_URL" copy.dump
-```
-
-Restore into a **new** database as `toolnest_owner`, after `neon-roles.sql`, then store its address with `deploy.sh secret` and release.
-Files are not in a backup: they live for two hours at most.
+See [SERVERLESS_BACKUP_RESTORE.md](SERVERLESS_BACKUP_RESTORE.md). Files are not in a backup: they live for two hours at most.

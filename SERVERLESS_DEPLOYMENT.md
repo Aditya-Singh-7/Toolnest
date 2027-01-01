@@ -9,7 +9,7 @@ account yet**: its commands were only checked with Google's own command-line too
 | --- | --- | --- |
 | Google Cloud project with **billing** on | Cloud Run, Tasks and Scheduler refuse to work without it | Within free amounts at first; charges start by themselves above them |
 | `gcloud auth login` | The script uses your account | – |
-| Neon project, PostgreSQL 17 | Database | Free plan for a trial; see the cost estimate |
+| Neon project, PostgreSQL 18 | Database | Free plan for a trial; see the cost estimate |
 | R2: bucket, backup bucket, two keys, CORS | The present key may not change CORS rules | Free amounts first |
 | `npx wrangler login` | Cloudflare Pages | – |
 | A domain | Website and API. None is set in this project | Your registrar |
@@ -19,7 +19,7 @@ Never send keys in a chat or put them in Git. `deploy.sh secret NAME` asks for e
 ## Steps
 
 1. **Settings.** `cd deploy/serverless && cp settings.example settings`, then fill it in. Git ignores the file.
-2. **Neon.** Choose a region next to `REGION`. Run `neon-roles.sql` once with `psql`. Use the address **without** `-pooler`.
+2. **Neon.** Choose a region next to `REGION`. Create a database for this environment and run `neon-roles.sql` on it once with `psql`, with a prefix of its own. Use the address **without** `-pooler`.
 3. **R2.** Create both buckets, private. Give each a key limited to it ("Object Read & Write"). Copy `r2-cors.example.json`,
    enter the website's address, and apply it with a last-resort expiry of one day:
 
