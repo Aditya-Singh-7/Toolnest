@@ -34,7 +34,9 @@ which also holds the backend in Docker.
 - Not included: blog and ad placements.
 
 ## Backend (not used by the published site)
-`backend/` holds a file-processing service. Private pilots connect Rotate PDF, Compress PDF, Extract PDF Pages and Delete PDF Pages to it in local development only: see `backend/PDF_PLATFORM.md` and `backend/FRONTEND_INTEGRATION.md`.
+`backend/` holds a file-processing service. Private pilots connect Rotate PDF, Compress PDF, Extract PDF Pages and Delete PDF Pages to it in local development: see `backend/PDF_PLATFORM.md` and `backend/FRONTEND_INTEGRATION.md`. A published build uses it only if `BACKEND_IN_PRODUCTION=true` is set for the build.
+
+It can run on a server of your own (`deploy/README.md`) or on Google Cloud Run: start with `SERVERLESS_ARCHITECTURE.md`. Neither is deployed yet.
 
 ## Tools
 39 tools are included (see `lib/site.ts`, `lib/content.ts` and the `T` list in `public/toolnest.js`; keep their names and descriptions identical). Not yet built: PDF to JPG, Reorder PDF Pages, Image Cropper, Favicon Generator, QR Code Generator. HTML, CSS, JavaScript and SQL formatters load a library from a CDN on first use, and OCR loads Tesseract.js and language data.

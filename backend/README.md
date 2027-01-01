@@ -4,6 +4,8 @@ The file-processing backend for ToolNest: an API, a background worker and a clea
 separate application from the Next.js site in the repository root. The site stays a static export,
 processes files in the browser, and does not use this backend. Private pilots, off by default, connect
 the pages of four PDF tools to it in local development: see [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
+This README describes the version for a server of your own, which is the default. The same code also runs on
+Google Cloud: see [../SERVERLESS_ARCHITECTURE.md](../SERVERLESS_ARCHITECTURE.md).
 
 Four tools are available: `rotate-pdf`, `compress-pdf`, `extract-pdf-pages` and `delete-pdf-pages`. [PDF_PLATFORM.md](PDF_PLATFORM.md) explains what they
 share, how each works and how to set up Cloudflare R2. See [verification status](#verification-status) before relying
@@ -396,7 +398,7 @@ Afterwards: `docker compose -f docker-compose.test.yml down`.
 ### Continuous integration
 
 `.github/workflows/backend-tests.yml` runs lint, migrations and both suites on Ubuntu with Python 3.12,
-PostgreSQL 17 and Redis 7. It runs on pushes to `backend-phase-2` and on pull requests to that branch or
+PostgreSQL 17 and Redis 7. It runs on pushes to `backend-phase-2` and `serverless-backend`, and on pull requests to that branch or
 `main`. It uses throwaway credentials and no repository secrets, and sets `REQUIRE_INTEGRATION=1`, which
 makes a missing service a failure instead of a skip.
 

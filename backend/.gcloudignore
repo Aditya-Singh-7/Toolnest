@@ -1,0 +1,16 @@
+# What a Google Cloud build may upload. Nothing goes unless it is listed here, so .env and .venv cannot slip in.
+# Without this file Google's tool follows .gitignore, which would also let notes and deployment files through.
+/*
+!/app/
+!/migrations/
+!/tests/
+!/alembic.ini
+!/requirements.lock
+!/requirements-dev.lock
+!/pyproject.toml
+!/Dockerfile
+!/.dockerignore
+!/.env.example
+__pycache__/
+*.pyc
+.env

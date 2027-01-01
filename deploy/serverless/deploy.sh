@@ -124,6 +124,10 @@ release() {
   local image=${IMAGE:-} backup
   if [ -z "$image" ]; then
     [ -z "$(git status --porcelain -- ../../backend .)" ] || fail "Commit your changes first, so that the release can be found again"
+    # A build uploads this folder to Google. backend/.gcloudignore keeps secrets out; make sure that it does.
+    local files; files=$(gcloud meta list-files-for-upload ../../backend)
+    grep -q 'Dockerfile$' <<< "$files" || fail "Cannot tell what the build would upload"
+    ! grep -E '(^|/)(\.env(\..*)?|\.venv|var)(/|$)' <<< "$files" | grep -v '\.env\.example$' || fail "The build would upload private files"
     image=$REPO/backend:$(git rev-parse --short=12 HEAD)
     g builds submit ../../backend --region "$REGION" --tag "$image"
   fi

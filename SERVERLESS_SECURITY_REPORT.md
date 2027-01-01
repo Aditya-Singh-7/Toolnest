@@ -15,7 +15,7 @@ it says otherwise.
 | Made-up addresses | Only the last entry of `X-Forwarded-For` counts | Tested; **check on the real service** |
 | PDF isolation | Sandbox without network, secrets or write access; the worker refuses to start otherwise | Refusal tested; **sandbox itself not yet seen** |
 | CORS | The API names one website; the bucket needs the same rule | API tested. **The bucket has no rule yet** |
-| Secrets | In Secret Manager, each account reads only its own | In `deploy.sh`. None in Git |
+| Secrets | In Secret Manager, each account reads only its own | In `deploy.sh`. None in Git. A build uploads only listed files, and stops if a private one is among them (tested with Google's tool) |
 | Database | The application's account cannot create or change tables | Tested in a container |
 | Backups | Restored, then encrypted for a key that is not in the cloud, then read back | Tested in a container |
 | Website switch | Without `BACKEND_IN_PRODUCTION=true` a build holds no backend code | Tested |
