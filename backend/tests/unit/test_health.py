@@ -1,13 +1,20 @@
 import time
+from datetime import timedelta
+from uuid import UUID
 
 import pytest
 import redis.exceptions
 import sqlalchemy.exc
 from fastapi.testclient import TestClient
+from sqlalchemy import update
+
+from app.db.models import Job, utcnow
+from tests.support import make_pdf
 
 DIAGNOSTICS = [f"/api/v1/health/{name}" for name in ("database", "redis", "storage")]
 CLEANUP = "/api/v1/health/cleanup"
 QUEUE = "/api/v1/health/queue"
+USAGE, FAILURES = "/api/v1/health/usage", "/api/v1/health/failures"
 
 
 def test_liveness_is_public_and_checks_no_dependencies(app, client):
@@ -22,7 +29,7 @@ def test_liveness_is_public_and_checks_no_dependencies(app, client):
     app.state.redis.ping.assert_not_called()
 
 
-@pytest.mark.parametrize("path", [*DIAGNOSTICS, CLEANUP, QUEUE])
+@pytest.mark.parametrize("path", [*DIAGNOSTICS, CLEANUP, QUEUE, USAGE, FAILURES])
 @pytest.mark.parametrize("headers", [{}, {"X-Health-Token": "wrong"}, {"X-Health-Token": b"\xff"}])
 def test_diagnostics_require_the_token(app, client, path, headers):
     response = client.get(path, headers=headers)
@@ -76,6 +83,38 @@ def test_cleanup_diagnostic_without_redis(app, client, auth):
     app.state.redis.get.side_effect = redis.exceptions.ConnectionError("secret-redis")
     response = client.get(CLEANUP, headers=auth)
     assert (response.status_code, "secret" in response.text) == (503, False)
+
+
+def test_usage_diagnostic(pipeline, auth):
+    size = len(make_pdf())
+    pipeline.settings.max_stored_bytes = 10 * size
+    for _ in range(6):
+        assert pipeline.upload().status_code == 201
+    data = pipeline.client.get(USAGE, headers=auth).json()["data"]
+    assert data == {"status": "ok", "stored_bytes": 6 * size, "percent": 60}
+    assert pipeline.upload().status_code == 201
+    response = pipeline.client.get(USAGE, headers=auth)
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_filling_up")
+    assert pipeline.upload().status_code == 201, "it is a warning, and uploads go on"
+
+
+def test_failures_diagnostic(pipeline, auth):
+    pipeline.settings.failed_jobs_alert = 2
+    jobs = [pipeline.submit()[0] for _ in range(4)]
+
+    def fail(job_id, code, minutes=1):
+        ended = utcnow() - timedelta(minutes=minutes)
+        values = {"status": "failed", "error_code": code, "completed_at": ended}
+        with pipeline.database.transaction() as session:
+            session.execute(update(Job).where(Job.id == UUID(job_id)).values(**values))
+
+    fail(jobs[0], "worker_lost")
+    fail(jobs[1], "invalid_file")
+    fail(jobs[2], "temporary_failure", minutes=61)
+    assert pipeline.client.get(FAILURES, headers=auth).json()["data"]["failed_jobs"] == 1
+    fail(jobs[3], "temporary_failure")
+    response = pipeline.client.get(FAILURES, headers=auth)
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "jobs_failing")
 
 
 def test_api_docs_are_hidden_in_production(make_app):

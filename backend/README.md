@@ -206,6 +206,8 @@ Outside production, interactive docs are at http://127.0.0.1:8000/docs.
 | `GET /api/v1/health/storage` | `X-Health-Token` | The disk or R2 bucket can be reached |
 | `GET /api/v1/health/cleanup` | `X-Health-Token` | Cleanup succeeded recently |
 | `GET /api/v1/health/queue` | `X-Health-Token` | No job has waited too long for a worker |
+| `GET /api/v1/health/usage` | `X-Health-Token` | Stored files take less than 70% of the limit |
+| `GET /api/v1/health/failures` | `X-Health-Token` | Fewer than 10 jobs failed within an hour because of the service |
 | `POST /api/v1/files/upload` | Public | Upload a PDF; returns its ID and access token |
 | `POST /api/v1/jobs` | `X-Access-Token` | Create a job |
 | `GET /api/v1/jobs/{job_id}` | `X-Access-Token` | Status, progress and failure reason |
@@ -236,11 +238,13 @@ To compress instead, send `"tool": "compress-pdf"` with `{"level": "balanced"}`,
 - **Unfinished jobs:** a file can have `MAX_ACTIVE_JOBS_PER_FILE` (3) queued or running jobs. Another
   request gets 429 `too_many_active_jobs` with `Retry-After`. Completed, failed and deleted jobs do not
   count. A job waiting for a retry does.
-- **Lifetime:** an upload expires `FILE_RETENTION_SECONDS` (1 hour) after it arrives, and creating jobs
-  does not change that. An accepted job may still finish after its upload has expired. Results are kept
+- **Lifetime:** an upload that no job uses expires after `UNUSED_UPLOAD_SECONDS` (10 minutes). The first job
+  extends that to `FILE_RETENTION_SECONDS` (1 hour) after the upload; further jobs do not change it. An accepted job may still finish after its upload has expired. Results are kept
   for the same period after completion, but never beyond `FILE_MAX_LIFETIME_SECONDS` (2 hours) after
   the upload.
 
+- **Results:** the results kept for one upload may take twice its size plus 10 MB. The next job fails with
+  `too_many_results`. Deleting a job makes room again once cleanup has run.
 - **Damage:** an upload without a PDF ending gets 422 `damaged_file`. Everything else about the content is
   checked in the isolated process, and the job fails with a reason.
 
@@ -250,30 +254,33 @@ using them has ended. A file whose saving failed is deleted 3 minutes later, in 
 ### Storage limit
 
 Uploads and results together can take up to `MAX_STORED_BYTES` (5 GiB), counted until cleanup has deleted
-the files. Beyond it, uploads get 503 `storage_unavailable` and finished jobs are tried again. **Cost:** this
+the files. Uploads may fill 90% of it (`UPLOAD_STORAGE_PERCENT`) and then get 503 `storage_full`; the rest is
+kept for results. If that is full too, jobs are tried again later. **Cost:** this
 is also the most that a Cloudflare R2 bucket is asked to store. On a server, leave that much disk space, plus
-`STORAGE_MIN_FREE_BYTES` and room for work files. One visitor within the rate limits can upload about
-1.5 GB an hour, so a few determined visitors can still fill it; it empties again as files expire.
+`STORAGE_MIN_FREE_BYTES` and room for work files. See
+[Abuse of storage](DEPLOYMENT_READINESS.md#abuse-of-storage) for what this protects against and what not.
 
 ### Rate limits
 
-Each visitor is limited, before the request body is read. The answer is 429 `rate_limited` with
-`Retry-After`.
+Each visitor is limited, before the request body is read. The answer is 429 with `Retry-After`: `rate_limited`,
+or for uploads also `upload_allowance_used` or `uploads_in_progress`.
 
 | Requests | Default limit |
 | --- | --- |
-| Uploads | 10 a minute, 60 an hour, 3 at the same time |
+| Uploads | 10 a minute, 60 an hour, 300 MB within 60 minutes, 3 at the same time |
+| Uploads of all visitors | 20 at the same time, then 503 `too_many_uploads` |
 | New jobs | 20 a minute |
 | Status, download, delete and diagnostics | 240 a minute together |
 
 `GET /api/v1/health` has no limit, so monitoring keeps working. `.env.example` lists the settings.
 
 - **Counting:** in Redis, in fixed windows, so a visitor can briefly reach twice the limit where two
-  windows meet. Refused requests count too. Uploads at the same time are counted per API process.
+  windows meet. Refused requests count too. The 300 MB are a sliding hour, and only stored files count.
+  All limits hold across API processes.
 - **Visitor:** the IP address, or the /64 network for IPv6. People who share an address share its limits.
-  Redis holds a keyed hash of the address for at most an hour. Addresses are not logged.
-- **Without Redis:** uploads get 503 `uploads_unavailable`. Existing uploads and jobs stay reachable, without
-  limits.
+  Redis holds a keyed hash of the address for at most 2 hours. Addresses are not logged.
+- **Without Redis:** uploads get 503 `uploads_unavailable`. Existing uploads and jobs stay reachable. Their
+  limits still apply, but each API process counts by itself.
 - **Behind a reverse proxy:** the proxy must append the visitor's address to `X-Forwarded-For`, or all
   visitors share one limit. In nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Uvicorn
   accepts that header only from `127.0.0.1`; for a proxy elsewhere, set `--forwarded-allow-ips` to its exact
@@ -345,7 +352,7 @@ around each service and leaves the isolation above as it is.
 services a separate user and a read-only system, and cap the worker as a whole at 2.5 GB of memory
 and 1.5 processor cores.
 
-**Server cost:** `WORKER_THREADS` x `JOB_MEMORY_LIMIT_MB` (2 x 1 GB by default) can be in use at once, plus
+**Server cost without Docker:** `WORKER_THREADS` x `JOB_MEMORY_LIMIT_MB` (2 x 1 GB by default) can be in use at once, plus
 about 1 GB for the worker, API, PostgreSQL and Redis with room to spare on top. Plan for a server with 4 GB
 of memory. For a smaller one set `WORKER_THREADS=1` and lower `MemoryMax` to match.
 
@@ -433,8 +440,9 @@ yet.
 - **Browser CORS error**: add the exact origin, without a trailing slash, to `CORS_ORIGINS`.
 - **Jobs stay `queued`**: check that a worker is running and Redis is reachable. If Redis was down when
   the job was created, the cleanup process sends it again after 5 minutes.
-- **Uploads return 503 `storage_unavailable`**: check permissions and free disk space
-  (`STORAGE_MIN_FREE_BYTES`), whether `MAX_STORED_BYTES` is reached, or the R2 settings. `python -m app.storage`
+- **Uploads return 503 `storage_full`**: `MAX_STORED_BYTES` is reached, or less disk space than
+  `STORAGE_MIN_FREE_BYTES` is free. It empties as files expire; check that cleanup runs.
+- **Uploads return 503 `storage_unavailable`**: check permissions or the R2 settings. `python -m app.storage`
   names the step that fails.
 - **Files are not deleted, or `cleanup_overdue`**: check that the cleanup process is running, and its log.
 - **`Activate.ps1` is blocked**: skip activation and use `.venv\Scripts\python.exe` instead of
@@ -443,7 +451,6 @@ yet.
 
 ## Current limitations
 
-- Cloudflare R2 has been tested with a real bucket, but not yet together with PostgreSQL, Redis and Linux isolation.
 - Uploads are anonymous. Rate limits slow down one visitor, not someone with many addresses.
 - Jobs are isolated only on Linux 6.2 or newer on x86-64. Elsewhere there is only a time limit.
 - An isolated process can still use a flaw in the Linux kernel itself, so keep the server updated.
@@ -474,7 +481,7 @@ As of 2026-12-30.
   [backend workflow](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481301). See [../deploy/README.md](../deploy/README.md).
 - **Cloudflare R2:** the whole workflow and cleanup passed with a real bucket and the real time limits, on Windows with SQLite and a
   Redis imitation. See [PDF_PLATFORM.md](PDF_PLATFORM.md#cloudflare-r2). The automated tests use a simulated service.
-- **Pending:** R2 together with PostgreSQL and Redis on Linux, and heavy load. See [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md).
-- **Not suitable for public deployment yet:** the website's privacy text does not cover uploads.
+- **R2 with PostgreSQL, Redis and Linux isolation, load and failures:** tested on a laptop on 2026-12-31 and 2027-01-01.
+- **Not suitable for public deployment yet:** see [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md#before-public-use).
 
 Details: [Phase 2 report](PHASE2_COMPLETION_REPORT.md), [Phase 1 report](PHASE1_COMPLETION_REPORT.md).

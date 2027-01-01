@@ -29,6 +29,8 @@ TRANSITIONS = {
     ("failed", "queued"),
 }
 ACTIVE = ("queued", "processing")
+# Reasons to look at the service. The others can come from an unusual or hostile file.
+SERVICE_FAILURES = ("temporary_failure", "worker_lost", "expired", "input_missing")
 RETRY_DELAYS_SECONDS = (10, 30, 90)
 
 
@@ -134,10 +136,14 @@ def create_job(
         created_at=now,
         queued_at=now,
         ready_at=now,
-        # The upload keeps its own expiry; cleanup spares it while a job still needs it.
+        # Cleanup spares the upload while a job still needs it, even past its own expiry.
         expires_at=result_expiry(settings, stored.created_at, now),
     )
     session.add(job)
+    # Now that it is used, the upload is kept for the usual time, counted from the upload.
+    stored.expires_at = max(
+        stored.expires_at, stored.created_at + timedelta(seconds=settings.file_retention_seconds)
+    )
     session.commit()
     return job, True
 
@@ -240,6 +246,19 @@ def count_waiting(session: Session, longer_than_seconds: int = 0) -> int:
             # Not queued_at alone: cleanup renews it when it sends a job again, which would hide a
             # worker that has stopped. Only jobs from before ready_at existed need it.
             func.coalesce(Job.ready_at, Job.queued_at) <= ready_before,
+        )
+    )
+
+
+def count_service_failures(session: Session, within_seconds: int) -> int:
+    """Jobs that failed for good although nothing suggests that their file was to blame."""
+    return session.scalar(
+        select(func.count())
+        .select_from(Job)
+        .where(
+            Job.status == "failed",
+            Job.error_code.in_(SERVICE_FAILURES),
+            Job.completed_at > utcnow() - timedelta(seconds=within_seconds),
         )
     )
 

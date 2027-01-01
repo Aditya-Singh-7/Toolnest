@@ -2,11 +2,12 @@ import type { Metadata } from 'next';
 import Script from 'next/script';
 import './globals.css';
 import { SITE } from '@/lib/site';
+import { byMode } from '@/lib/processing';
 
 export const metadata: Metadata = {
   ...(SITE ? { metadataBase: new URL(SITE) } : {}),
   title: { default: 'Free Online Tools for PDF, Images, Text and More | ToolNest', template: '%s | ToolNest' },
-  description: 'Free online tools to merge, split and compress PDFs, convert and resize images, count words, format JSON and more. No sign-up; files are processed in your browser.',
+  description: 'Free online tools to merge, split and compress PDFs, convert and resize images, count words, format JSON and more. No sign-up; ' + byMode('files are processed in your browser.', 'most tools work in your browser.'),
   openGraph: { siteName: 'ToolNest', type: 'website' },
 };
 

@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { SITE, abs } from '@/lib/site';
 import { homeHtml } from '@/lib/html';
+import { byMode } from '@/lib/processing';
 
 const title = 'Free Online Tools for PDF, Images, Text and More | ToolNest';
-const description = 'Free online tools to merge, split and compress PDFs, convert and resize images, count words, format JSON and more. No sign-up; files are processed in your browser.';
+const description = 'Free online tools to merge, split and compress PDFs, convert and resize images, count words, format JSON and more. No sign-up; ' + byMode('files are processed in your browser.', 'most tools work in your browser.');
 const url = abs('/');
 
 export const metadata: Metadata = {

@@ -4,7 +4,8 @@
 // This is plain string templating on purpose: the region is injected with dangerouslySetInnerHTML so React does not
 // hydrate (and later fight with) nodes that toolnest.js is allowed to change.
 import { TOOLS, CATS, CAT_OF, catOf, TOOL_IDS } from './site';
-import { CONTENT, CATEGORY, ALL_TOOLS_PAGE, PRIV, TIPS, TIPC, similarTools, TASK, HELP } from './content';
+import { CONTENT, CATEGORY, ALL_TOOLS_PAGE, PRIV, TIPS, TIPC, CLOUD_TIPS, similarTools, TASK, HELP } from './content';
+import { byMode, cloudPrivacy, isCloud, label, uploadFaq, CLOUD_NAMES } from './processing';
 
 export const SHORT: Record<string, string> = { 'pdf-tools': 'pdf', 'image-tools': 'image', 'text-tools': 'text', 'developer-tools': 'dev', 'productivity-tools': 'prod', 'calculator-tools': 'calc' };
 
@@ -35,13 +36,22 @@ export const carousel = (ids: string[], label: string) => `<div class="car" role
 const crumb = (parts: [string, string?][]) => `<nav class="crumb" aria-label="Breadcrumb"><a href="/">Home</a>${parts.map(([n, h], i) => ' / ' + (h && i < parts.length - 1 ? `<a href="${h}">${esc(n)}</a>` : `<span aria-current="page">${esc(n)}</span>`)).join('')}</nav>`;
 const list = (items: string[], selfId?: string) => `<ul>${items.map((x) => `<li>${linkify(x, selfId)}</li>`).join('')}</ul>`;
 
+/* Says where this tool processes files (lib/processing.ts). */
+const PROC = { browser: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>', cloud: '<path d="M17.5 19H7a5 5 0 1 1 .9-9.9A6 6 0 0 1 19.4 11a4 4 0 0 1-1.9 8zM12 17v-5m-2.5 2 2.5-2.5 2.5 2.5"/>' };
+const procLabel = (slug: string) => {
+  const mode = isCloud(slug) ? 'cloud' : 'browser', [title, text] = label(slug, catOf(slug)!);
+  return `<p class="proc" data-mode="${mode}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PROC[mode]}</svg><span><b>${esc(title)}.</b> ${esc(text)}</span></p>`;
+};
+
 /* ---------- tool page ---------- */
 export function toolHtml(slug: string): string {
   const c = CONTENT[slug], cat = catOf(slug)!, name = nameOf(slug);
-  const tips = TIPS[slug] || TIPC[cat];
-  const fileTool = cat === 'pdf-tools' || cat === 'image-tools';
+  const fileTool = cat === 'pdf-tools' || cat === 'image-tools', cloud = isCloud(slug);
+  const tips = TIPS[slug] || (cloud ? CLOUD_TIPS : TIPC[cat]);
+  const limits = cloud ? [...c.limits, 'Files over 25 MB are not uploaded, but can be processed in your browser instead.'] : c.limits;
+  const faqs = fileTool && !c.faqs.some(([q]) => /upload/i.test(q)) ? [...c.faqs, uploadFaq(slug)] : c.faqs;
   return `<div class="pgw" data-c="${SHORT[cat]}">${crumb([[CATS[cat].title, `/${cat}/`], [name]])}
-<div class="thead"><div><h1>${esc(c.h1)}</h1><p>${linkify(c.intro, slug)}</p></div><div class="tart"><div class="tin"></div></div></div>
+<div class="thead"><div><h1>${esc(c.h1)}</h1><p>${linkify(c.intro, slug)}</p>${procLabel(slug)}</div><div class="tart"><div class="tin"></div></div></div>
 <div id="tool" data-tool="${slug}"><p class="note" id="tl">Loading tool…</p><noscript><p class="er">This tool needs JavaScript to run in your browser. Please turn JavaScript on and reload the page.</p></noscript></div>
 <div class="rate" id="rate"><span>Found a problem, or have an idea for this tool? <a href="/contact/">Tell us</a>.</span></div>
 <h2>How it works</h2><ol class="steps">${c.steps.map(([a, b], i) => `<li><i>${i + 1}</i><b>${esc(a)}</b><p>${linkify(b, slug)}</p></li>`).join('')}</ol>
@@ -49,10 +59,10 @@ export function toolHtml(slug: string): string {
 <h2>Good to know</h2><div class="tips">${tips.map((x) => `<div>${CHK}<p>${esc(x)}</p></div>`).join('')}</div>
 <section class="seo" aria-label="About ${esc(name)}">
 <h2>Key features</h2>${list(c.features, slug)}
-<h2>${fileTool ? 'Supported formats and limitations' : 'Limitations to know'}</h2>${list(c.limits, slug)}
+<h2>${fileTool ? 'Supported formats and limitations' : 'Limitations to know'}</h2>${list(limits, slug)}
 <h2>Common uses</h2>${list(c.uses, slug)}
-<h2>Privacy and processing</h2><p>${esc(c.privacy || PRIV[cat])}</p>
-<h2>Frequently asked questions</h2>${c.faqs.map(([q, a]) => `<h3>${esc(q)}</h3><p>${linkify(a, slug)}</p>`).join('')}
+<h2>Privacy and processing</h2><p>${esc(cloud ? cloudPrivacy(slug) : c.privacy || PRIV[cat])}</p>
+<h2>Frequently asked questions</h2>${faqs.map(([q, a]) => `<h3>${esc(q)}</h3><p>${linkify(a, slug)}</p>`).join('')}
 </section></div>`;
 }
 
@@ -88,14 +98,14 @@ const WHY: [string, string, string][] = [
   ['<path d="M20 12v9H4v-9M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/>', 'Free online tools', 'Use every tool at no cost. There is nothing to buy or unlock.'],
   ['<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', 'No signup or login', 'Open a tool and start. No account, no email, no forms to fill in.'],
   ['<path d="m5 12 5 5L20 7"/>', 'Easy to use', 'Simple steps and clear previews. Add a file, adjust a setting, download.'],
-  ['<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', 'Quick processing', 'Work happens on your own device, so there is no upload wait. Speed depends on your device and file size.'],
-  ['<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>', 'Browser-based where supported', 'Most tools process files right in your browser. A few load code libraries online when you first use them.'],
+  ['<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', 'Quick processing', byMode('Work happens on your own device, so there is no upload wait. Speed depends on your device and file size.', 'Most work happens on your own device, without an upload wait. Speed depends on your device, connection and file size.')],
+  ['<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>', 'Privacy-first processing', byMode('Files are processed in your browser and stay on your device. Each tool page shows where its work happens. Some tools load code libraries online when you first use them.', 'Most tools work in your browser, and your files stay on your device. Some advanced PDF tools upload files to our servers and keep them only temporarily. Each tool page shows which applies.')],
   ['<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', 'Many tools in one place', 'PDF, image, text, developer and calculator tools, all under one roof.'],
   ['<rect x="2" y="4" width="14" height="11" rx="2"/><path d="M6 19h6M9 15v4"/><rect x="18" y="8" width="4" height="10" rx="1"/>', 'Desktop and mobile', 'Layouts adapt to your screen, so the tools work on phones, tablets and computers.'],
 ];
 const QA: [string, string][] = [
   ['Are the tools free?', 'Yes, every tool on ToolNest is free to use with no sign-up.'],
-  ['Are my files uploaded?', 'No. Files are read and processed inside your browser. The page only downloads the code libraries it needs.'],
+  ['Are my files uploaded?', byMode('No. At the moment, every tool processes files in your browser, and they stay on your device. If a tool uses cloud processing in future, its page will say so before you add a file.', `Most tools process files in your browser, and they stay on your device. These upload your file when you start them: ${CLOUD_NAMES}. Uploaded files are temporary and are deleted automatically, as the Privacy Policy explains.`)],
   ['Which formats are supported?', 'PDF for the PDF tools; JPG, PNG and WebP for most image tools, with more output formats in the Image Converter.'],
   ['Does it work on mobile?', 'Yes, though very large files may be slow on older phones.'],
 ];
@@ -111,13 +121,13 @@ export function homeHtml(): string {
   const chips = ['merge-pdf', 'split-pdf', 'compress-pdf', 'jpg-to-pdf'].map((id) => `<a href="/${id}/"><i class="ci" data-icr="${id}"></i> ${esc(nameOf(id))}</a>`).join('');
   const groups = Object.keys(CAT_OF).map((k) => `<optgroup label="${esc(CATS[k].title)}">${CAT_OF[k].map((id) => `<option value="${id}" data-v="${esc(TASK[id][0])}" data-o="${esc(TASK[id][1])}" data-c="${SHORT[k]}"${id === 'merge-pdf' ? ' selected' : ''}>${esc(cap(TASK[id][0]) + ' ' + TASK[id][1])}</option>`).join('')}</optgroup>`).join('');
   const pop = ['merge-pdf', 'compress-pdf', 'image-compressor', 'json-formatter', 'word-counter'];
-  return `<section class="hero"><div class="hl"><span class="badge"><i class="pdot" aria-hidden="true"></i>Free · No sign-up · Runs in your browser</span>
+  return `<section class="hero"><div class="hl"><span class="badge"><i class="pdot" aria-hidden="true"></i>Free · No sign-up · ${byMode('Runs in your browser', 'Nothing to install')}</span>
 <h1 class="hh"><span class="hs">One Place for All Your</span><span class="rot" id="rot">${HR.map(([n, h, bg, fg], i) => `<a class="rw${i ? '' : ' on'}" style="--rc:${bg};--rt:${fg}" href="/${h}/"${i ? ' tabindex="-1" aria-hidden="true"' : ''}>${n}</a>`).join('')}</span></h1>
 <p>Free online tools for PDF, images, text, code and everyday calculations, all in one place. Merge a PDF, compress an image or format JSON in your browser, with no sign-up.</p>
 <div class="say"><span>I want to</span><span class="pick" data-c="pdf"><span class="vb"><span id="vbt">merge</span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span><span class="ob" id="ob">PDF files</span><select id="task" aria-label="Choose what you want to do">${groups}</select></span><a class="gobtn" id="gotask" href="/merge-pdf/">Let’s go <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a></div>
 <input class="search" id="q" type="search" autocomplete="off" placeholder="Or search all ${TOOLS.length} tools, e.g. resize, JSON" aria-label="Search tools">
 <div class="chips">${chips}</div>
-<div class="note">Your files stay on your device: processing happens in your browser.</div></div>${FAN}</section>
+<div class="note">${byMode('Privacy-first: files are processed in your browser and stay on your device.', 'Privacy-first: most tools keep files on your device. Some advanced PDF tools use secure cloud processing and say so on their page.')}</div></div>${FAN}</section>
 <div id="res"></div><div id="home-rest">
 <h2 class="first">Pick a category</h2>${bento()}
 <h2>Popular right now</h2><div class="grid pop">${pop.map(card).join('')}</div>

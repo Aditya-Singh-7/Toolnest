@@ -1,6 +1,6 @@
 """Checks the running services once. Needs only Python and Docker; run it from deploy/, as a timer does.
 
-    python3 monitor.py --backups /var/backups/toolnest --signal-file /etc/toolnest/monitor-url
+    python3 monitor.py --backups /var/backups/toolnest --off-site --signal-file /etc/toolnest/monitor-url
 
 Prints one line for each problem and exits with 1 if there is any. It asks the API from inside its own
 container, so the diagnostics stay closed to the outside and their token never leaves the container.
@@ -24,7 +24,7 @@ DIAGNOSTICS = """
 import json, urllib.error, urllib.request
 from app.core.config import get_settings
 token = get_settings().health_token.get_secret_value()
-for name in ("database", "redis", "storage", "cleanup", "queue"):
+for name in ("database", "redis", "storage", "cleanup", "queue", "usage", "failures"):
     request = urllib.request.Request(f"http://127.0.0.1:8000/api/v1/health/{name}", headers={"X-Health-Token": token})
     try:
         with urllib.request.urlopen(request, timeout=20):
@@ -60,7 +60,7 @@ def services() -> list[str]:
 def diagnostics() -> list[str]:
     lines = compose("exec", "-T", "api", "python", "-c", DIAGNOSTICS, timeout=120).splitlines()
     found = dict(line.split(maxsplit=1) for line in lines)
-    if len(found) != 5:
+    if len(found) != 7:
         return ["diagnostics: incomplete answer"]
     return [f"{name}: {result}" for name, result in found.items() if result != "ok"]
 
@@ -79,14 +79,26 @@ def backups(folder: str, max_hours: float) -> list[str]:
     return [f"backup: the newest is {hours:.0f} hours old"] if hours > max_hours else []
 
 
+def off_site(folder: str, max_hours: float) -> list[str]:
+    """backup.sh writes this file once a copy has been read back from the other place."""
+    try:
+        hours = (time.time() - (Path(folder) / "last-sent").stat().st_mtime) / 3600
+    except FileNotFoundError:
+        return ["backup: none was sent to another place"]
+    return [f"backup: the last one was sent to another place {hours:.0f} hours ago"] if hours > max_hours else []
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--disk", default="/", help="a path on the disk that Docker uses")
     parser.add_argument("--min-free", type=int, default=15, help="percent of the disk that must be free")
     parser.add_argument("--backups", help="folder with the backups; without it they are not checked")
     parser.add_argument("--max-backup-hours", type=float, default=26)
+    parser.add_argument("--off-site", action="store_true", help="also check that copies are sent elsewhere")
     parser.add_argument("--signal-file", help="file with the https address to open if all is well")
     options = parser.parse_args()
+    if options.off_site and not options.backups:
+        parser.error("--off-site needs --backups")
 
     checks = {
         "services": services,
@@ -95,6 +107,8 @@ def main() -> None:
     }
     if options.backups:
         checks["backup"] = lambda: backups(options.backups, options.max_backup_hours)
+    if options.off_site:
+        checks["off-site backup"] = lambda: off_site(options.backups, options.max_backup_hours)
     problems = []
     for name, check in checks.items():
         try:

@@ -146,8 +146,14 @@ jobs:
           sudo ln -s "releases/$GITHUB_SHA" "$SITE_DIR/current"
           sudo chmod -R a+rX "$SITE_DIR"
 
-      - name: Build the image
-        run: docker compose build migrate
+      - name: Build the images
+        run: docker compose build migrate caddy
+
+      - name: Check that Caddy has the fixed Go
+        run: |
+          docker run --rm --network none "toolnest-caddy:$IMAGE_TAG" caddy build-info > caddy.txt
+          head -n 3 caddy.txt
+          grep -q "go1\.27\.5$" caddy.txt
 
       - name: Check what is in the image
         run: |
@@ -189,6 +195,15 @@ jobs:
           python3 monitor.py
           bash backup.sh create "$RUNNER_TEMP/backups"
           bash backup.sh check "$RUNNER_TEMP"/backups/*.dump
+          # An encrypted copy in another place, restored from there. The folder stands in for a bucket.
+          sudo apt-get update -q
+          sudo apt-get install -y -q age rclone
+          age-keygen -o "$RUNNER_TEMP/private-key" 2> /dev/null
+          age-keygen -y "$RUNNER_TEMP/private-key" > "$RUNNER_TEMP/public-key"
+          BACKUP_PUBLIC_KEY="$RUNNER_TEMP/public-key" bash backup.sh send "$RUNNER_TEMP/backups" "$RUNNER_TEMP/elsewhere"
+          python3 monitor.py --backups "$RUNNER_TEMP/backups" --off-site
+          bash backup.sh open "$RUNNER_TEMP"/elsewhere/*.age "$RUNNER_TEMP/private-key" "$RUNNER_TEMP/restored"
+          bash backup.sh check "$RUNNER_TEMP"/restored/*.dump
           docker compose stop worker
           if python3 monitor.py > problems.txt; then exit 1; fi
           cat problems.txt
@@ -236,7 +251,7 @@ jobs:
 
       # What it finds is information only, for now: new findings are marked, see scan_report.py. A scan
       # that does not work is a failure, because an empty report would look like good news. The scanner
-      # has no access to Docker. It gets a copy of our image, runs as the owner of that copy, and
+      # has no access to Docker. It gets copies of our two images, runs as the owner of those, and
       # downloads the others itself, by the digests in compose.yml.
       - name: Known vulnerabilities
         if: ${{ !cancelled() }}
@@ -244,12 +259,12 @@ jobs:
         run: |
           reports="$RUNNER_TEMP/grype"
           mkdir "$reports"
-          docker save "toolnest-backend:$IMAGE_TAG" -o "$RUNNER_TEMP/image.tar"
+          for name in backend caddy; do docker save "toolnest-$name:$IMAGE_TAG" -o "$RUNNER_TEMP/$name.tar"; done
           docker compose config --format json > "$RUNNER_TEMP/compose.json"
           images=()
           for name in backend caddy postgres redis; do
-            if [ "$name" = backend ]; then
-              image="toolnest-backend:$IMAGE_TAG" source=docker-archive:/image.tar
+            if [ "$name" = backend ] || [ "$name" = caddy ]; then
+              image="toolnest-$name:$IMAGE_TAG" source="docker-archive:/images/$name.tar"
             else
               image=$(jq -er --arg name "$name" '.services[$name].image' "$RUNNER_TEMP/compose.json")
               source="registry:$image"
@@ -258,7 +273,7 @@ jobs:
             echo "== $image"
             # If one scan fails, the others still run. The check below then fails for want of a report.
             if ! docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
-              -v "$RUNNER_TEMP/image.tar:/image.tar:ro" -v "$reports:/work" \
+              -v "$RUNNER_TEMP/backend.tar:/images/backend.tar:ro" -v "$RUNNER_TEMP/caddy.tar:/images/caddy.tar:ro" -v "$reports:/work" \
               -e HOME=/work -e TMPDIR=/work -e GRYPE_DB_CACHE_DIR=/work/db -e GRYPE_CHECK_FOR_APP_UPDATE=false \
               anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
               "$source" --platform linux/amd64 -o table -o "json=/work/$name.json" | tee "$reports/$name.txt"

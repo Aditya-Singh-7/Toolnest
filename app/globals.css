@@ -433,6 +433,7 @@ details{border:0;background:var(--card);border-radius:24px;padding:18px 26px;mar
 .catgrid .card .go{grid-column:3;grid-row:1/3;font-size:0;width:48px;height:48px;border-radius:50%;background:var(--bg);display:grid;place-items:center;margin:0}.catgrid .card .go::after{content:"→";font-size:22px;font-weight:800;color:var(--tx)}
 .catgrid .card:hover .go{background:var(--tx);transform:none}.catgrid .card:hover .go::after{color:var(--bg)}
 @media(max-width:980px){.cband{grid-template-columns:1fr;padding:36px 28px;border-radius:36px}.catgrid{grid-template-columns:1fr}}
+@media(max-width:480px){.catgrid{grid-template-columns:minmax(0,1fr)}.catgrid .card{grid-template-columns:64px minmax(0,1fr) 48px;overflow-wrap:anywhere}}
 
 /* ---- tool pages ---- */
 .crumb{display:inline-flex;background:var(--card);border-radius:99px;padding:7px 16px;box-shadow:var(--sh);font-weight:700;margin:28px 0 14px;font-size:14px}.crumb a{color:var(--ct)}
@@ -504,3 +505,6 @@ footer{background:var(--ft);color:#fff;border:0;border-radius:48px 48px 0 0;padd
 .hero>*{min-width:0}
 .hero h1{font-size:clamp(33px,6vw,90px)}
 @media(max-width:420px){.say{font-size:21px}.pick .vb,.pick .ob{padding:6px 14px 8px;border-radius:16px}}
+/* where a tool processes files */
+.thead .proc{display:inline-flex;align-items:flex-start;gap:10px;margin-top:18px;padding:10px 16px;border-radius:16px;background:var(--card);box-shadow:var(--sh);font-size:15px;line-height:1.45}
+.proc svg{flex:none;color:var(--ok)}.proc b{color:var(--tx)}.proc[data-mode=cloud] svg{color:var(--pr)}

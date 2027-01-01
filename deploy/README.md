@@ -1,15 +1,16 @@
 # Running ToolNest with Docker
 
-**Status on 2026-12-30:** not deployed. All container tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`, and all four
-images were scanned for vulnerabilities. Both run again after every push (`docker-tests.yml`); check the latest run.
+**Status on 2027-01-01:** not deployed. All container tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/53028504188) at `6d58a43`, and all four
+images were scanned for vulnerabilities. Both run again after every push (`docker-tests.yml`); check the latest run. The worker size, the storage limits, the rebuilt Caddy and the encrypted backups are newer than that run
+and were tested on a laptop. For a new server, follow [STAGING_SETUP.md](STAGING_SETUP.md).
 
 ## What runs
 
 | Service | Task | Networks | Memory |
 | --- | --- | --- | --- |
 | `caddy` | HTTPS, the website's files, passing requests to the API | `public`, `proxy` | 256 MB |
-| `api` | Uploads, jobs, downloads. Exactly one process | `proxy`, `data` | 512 MB |
-| `worker` | PDF jobs | `data` | 2560 MB, 1.5 processors |
+| `api` | Uploads, jobs, downloads. One process | `proxy`, `data` | 512 MB |
+| `worker` | PDF jobs, three at once | `data` | 3584 MB, 1.5 processors |
 | `cleanup` | Deletes expired files, recovers jobs | `data` | 256 MB |
 | `migrate` | Updates the database tables, then ends | `data` | 256 MB |
 | `postgres`, `redis` | Database and queue | `data` | 1 GB, 256 MB |
@@ -18,6 +19,25 @@ images were scanned for vulnerabilities. Both run again after every push (`docke
 - **Networks:** only Caddy publishes ports (80 and 443). `proxy` and `data` have no way to the internet. `compose.r2.yml` adds `egress`, which
   lets the API, worker and cleanup call out to R2 and publishes nothing.
 - **Files:** `compose.yml` is the setup, `compose.r2.yml` adds R2, and `compose.ci.yml` is for automated tests only.
+
+## Worker size
+
+`WORKER_THREADS` is the number of PDF jobs at once. It is set in `compose.yml`, next to the memory limit it belongs to:
+**memory limit = threads x 1024 MB (`JOB_MEMORY_LIMIT_MB`) + 512 MB**. `smoke_test.py containers` fails if they do not match.
+
+Measured on 2027-01-01 on a laptop with 4 processors, real R2 and the worker limited to 1.5 processors as here:
+
+| Threads | Worker limit | 60 small jobs, 10 visitors | Median wait | The largest photos (48 megapixels), all threads at once | All services |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 2560 MB | 2.27 jobs a second | 3.5 s | 2.5 s, 1256 MB | 4.75 GB |
+| **3** | **3584 MB** | **2.97 jobs a second** | **2.3 s** | **5.1 s, 1792 MB** | **5.75 GB** |
+| 4 | 4608 MB | 3.41 jobs a second | 1.7 s | 6.1 s, 2278 MB | 6.75 GB |
+
+- **Why 3:** jobs mostly wait for R2, so a third thread gives 30% more. It leaves about 2 GB of an 8 GB server for the system and Docker. The fourth adds 15% and leaves only about 1 GB.
+- **Worst case:** three processes that each filled 1000 MB, next to the running worker, used 3106 MB, and none was stopped.
+- **Large photos** are limited by the processor, not by threads: more at once only makes each one slower.
+- **4 GB server:** `WORKER_THREADS: "1"` with 1536 MB.
+- **Not measured:** a real server with 2 processors. Repeat the comparison there before changing the value.
 
 ## Security
 
@@ -142,6 +162,8 @@ To go back, point `current` to the earlier release. Caddy needs no restart.
 3. Set `COMPOSE_FILE=compose.yml:compose.r2.yml` in `deploy/.env` and run `docker compose up -d`.
 4. Check it from all three services: `docker compose exec api python -m app.storage`, then the same with `worker` and `cleanup`.
 
+Tested on 2027-01-01 with a real private bucket and all services in containers: `smoke_test.py`, 414 jobs under load, and a 32-second loss of the connection to R2, after which every job finished.
+
 Wait until all local files have expired before switching: cleanup cannot delete files in storage that is no longer configured. Docker cannot limit `egress` to
 Cloudflare's addresses.
 
@@ -166,15 +188,24 @@ Cloudflare's addresses.
 
 ## Monitoring
 
-`monitor.py` checks once that all containers run, that the five diagnostics (database, Redis, storage, cleanup, waiting jobs) are fine, that 15% of the disk is
-free and that a recent backup exists. It prints each problem and then exits with 1. It opens no port, and the health token stays in the API's container.
+`monitor.py` checks once that all containers run, that 15% of the disk is free, that recent backups exist here and, with `--off-site`, elsewhere, and that the seven diagnostics are fine:
+
+| Diagnostic | Problem when |
+| --- | --- |
+| `database`, `redis`, `storage` | It cannot be reached |
+| `cleanup` | No run succeeded for 10 minutes |
+| `queue` | A job has waited 3 minutes for a worker |
+| `usage` | Stored files take 70% of the limit |
+| `failures` | 10 jobs failed within an hour because of the service, not their files |
+
+ It prints each problem and then exits with 1. It opens no port, and the health token stays in the API's container.
 
 ```ini
 # /etc/systemd/system/toolnest-monitor.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/toolnest/app/deploy
-ExecStart=/usr/bin/python3 monitor.py --backups /var/backups/toolnest --signal-file /etc/toolnest/monitor-url
+ExecStart=/usr/bin/python3 monitor.py --backups /var/backups/toolnest --off-site --signal-file /etc/toolnest/monitor-url
 
 # /etc/systemd/system/toolnest-monitor.timer
 [Timer]
@@ -194,13 +225,44 @@ Change the path to where the repository is, then run `systemctl enable --now too
 
 ```bash
 bash backup.sh create /var/backups/toolnest        # every night, by a timer like the one above
+bash backup.sh send /var/backups/toolnest backup:toolnest-backups   # right after it: encrypts the newest and sends it away
 bash backup.sh check /var/backups/toolnest/<file>  # restores it into a throwaway database, about 5 seconds
 ```
 
 - **Contents:** the database only. User files are deliberately left out. Copies are readable by root only and deleted after 7 days (`KEEP_DAYS`).
 - **Personal data:** a copy contains the names of files that were stored at that moment, and keeps them until it is deleted.
-- **Not included:** copies are not encrypted and stay on the same server, so they do not help if the server is lost. That needs a place elsewhere, and encryption first.
+- **On the server they are not encrypted,** and they do not help if the server is lost. That is what `send` is for.
 - The secrets in `SECRETS_DIR` are not part of a copy either.
+
+### A copy in another place
+
+`send` encrypts the newest copy with [age](https://github.com/FiloSottile/age) for a **public** key, uploads it with [rclone](https://rclone.org), reads it back and compares it. Only then does the monitor
+count it as sent. The private key is never on the server, so whoever takes over the server cannot read the copies already sent.
+
+1. **On your own computer:** `age-keygen -o toolnest-backup-key`. Keep that file in a password manager and in one more place. **Without it no copy can ever be opened.**
+2. **On the server:** `apt install age rclone`, and put only the line starting with `age1` into `/etc/toolnest/backup-public-key`.
+3. **In Cloudflare:** a private bucket used for nothing else, with a key of its own limited to it (Object Read & Write; R2 has no write-only keys). Add a **bucket lock** of 7 days, so that a stolen key cannot delete or replace
+   copies, and a lifecycle rule that deletes them after 8 days.
+4. **On the server,** as root, in `/root/.config/rclone/rclone.conf` with mode 0600:
+
+   ```ini
+   [backup]
+   type = s3
+   provider = Cloudflare
+   access_key_id = ...
+   secret_access_key = ...
+   endpoint = https://ACCOUNT_ID.r2.cloudflarestorage.com
+   no_check_bucket = true
+   ```
+
+To open one, download it to a computer that has the private key and Docker, and run there in `deploy/`:
+
+```bash
+bash backup.sh open toolnest-<time>.dump.age toolnest-backup-key restored
+bash backup.sh check restored/toolnest-<time>.dump
+```
+
+Do this once before the start and then every month.
 
 **Restoring** replaces the whole database. Try the copy with `check` first. The old database stays in its volume under the old project name until you remove it:
 
@@ -235,7 +297,7 @@ uv pip compile requirements-dev.txt -c requirements.lock --python-version 3.12 -
 ## Vulnerability scans
 
 `docker-tests.yml` scans all four images with Grype 0.124.0 on every push to `backend-phase-2` and on pull requests: our own image as just
-built, and Caddy, PostgreSQL and Redis by the digests in `compose.yml`.
+built, Caddy too, and PostgreSQL and Redis by the digests in `compose.yml`.
 
 - **Report:** the summary of the run has the number of findings per severity, the new ones, and the full report of each image.
 - **New findings** are those not in `known-vulnerabilities.txt`. They cause a warning at every run, not a failure, until someone reviews them and
@@ -248,12 +310,12 @@ built, and Caddy, PostgreSQL and Redis by the digests in `compose.yml`.
 
 ### Known vulnerabilities
 
-Entries in the [scan of `1574db5`](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329). One issue can have several entries. None was new.
+Entries in the [scan of `6d58a43`](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/53028504188). One issue can have several entries. 18 were [new](#review-of-2027-01-01).
 
 | Image | Critical | High | Medium | Low | Negligible | Unknown | Total | Different issues |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Our own | 2 | 65 | 101 | 13 | 55 | 2 | 238 | 138 |
-| `caddy:2.11.9-alpine` | 1 | 61 | 47 | 1 | 0 | 1 | 111 | 61 |
+| Our own | 2 | 68 | 116 | 13 | 55 | 2 | 256 | 148 |
+| `caddy:2.11.9-alpine`, before our own build | 1 | 61 | 47 | 1 | 0 | 1 | 111 | 61 |
 | `postgres:17.12-alpine` | 1 | 14 | 6 | 0 | 0 | 0 | 21 | 8 |
 | `redis:7.4.12-alpine` | 1 | 38 | 16 | 2 | 0 | 0 | 57 | 26 |
 
@@ -275,19 +337,40 @@ test, not on attack attempts.
 
 - **Critical:** `CVE-2026-4738` in `zlib` (Caddy and Redis) names a copy inside another program. `CVE-2026-155441` in `krb5-libs` (PostgreSQL) concerns a
   Kerberos server that we do not run.
-- **Caddy** faces the internet and was built with Go 1.27.3, which has 7 known issues. Go 1.27.5 fixes them, but no Caddy image has it yet.
-- **`GO-2026-6859`,** one of the 7, can crash servers that limit the size of uploads, as our `Caddyfile` does. Caddy's default idle timeouts happen
-  to keep the affected code out of reach. Do not switch them off before Caddy is updated.
+- **Caddy** faces the internet. The official image was built with Go 1.27.3, which has 7 known issues, so [we build it with Go 1.27.5](#caddy-with-the-fixed-go).
 - **PostgreSQL and Redis** are reachable only from the internal network. Newer packages fix some findings, but no rebuilt image exists yet.
 - **Redis 8** got security fixes on 2026-12-08 without a matching 7.4 release. Whether 7.4 is affected is not stated.
 
+### Review of 2027-01-01
+
+18 new entries, which are 10 issues in 2 of Debian's packages in our own image. **Debian has no fix for any of them**, so there was nothing to update.
+
+| Package | Issue | Severity | Needs | Used by ToolNest? |
+| --- | --- | --- | --- | --- |
+| OpenSSL 3.5.10 (3 entries each) | `CVE-2026-72896` | High | A program that uses CCM encryption itself and sets its values in an unusual order | No path found |
+| | `CVE-2026-107495` | Medium | A program that passes extra CCM data in several parts | No path found |
+| | `CVE-2026-133887` | Medium | Checking RSA signatures in the old X9.31 format | No path found |
+| | `CVE-2026-136763` | Medium | A TLS **server** with GOST encryption that asks for client certificates | No: we are only a client; Caddy is the server and does not use OpenSSL for it |
+| SQLite 3.46.1 (1 entry each) | `CVE-2026-162305`, `-162306`, `-162307`, `-162312`, `-162442`, `-162672` | Medium | Running an attacker's SQL or opening a prepared database file | No: production uses PostgreSQL, and nothing opens SQLite files |
+
+- **Basis:** advisories, our source code and configuration. The API, worker and cleanup use this OpenSSL only for the connection to R2, through Python's `ssl`, with certificates checked.
+  No attack was attempted, so this means "no path found", not "harmless".
+- **Exposure:** none of these packages faces the internet directly. PDF jobs run isolated, without network access.
+- **Public launch:** none of the 10 blocks it by this evidence. The Go issues in Caddy did and are fixed by our own build. `CVE-2026-95619` still has to be looked at in the security review.
+
+### Caddy with the fixed Go
+
+No official image has it yet, but the official **builder** image has Go 1.27.5. `caddy/Dockerfile` uses it to build the same version again, without added modules, onto the official image. `docker compose build` makes it, so the
+server needs internet access and a minute for that.
+
+Result: all 7 Go issues are gone (111 entries became 104) and nothing new came. `docker-tests.yml` checks the Go version and scans this very image. If one of the 7 came back, it would be reported as new.
+
 **What to do**
 
-1. Before public use, wait for a Caddy image built with Go 1.27.5 or later.
+1. Change back to the official Caddy image once one has Go 1.27.5 or newer. Until then, every Caddy or Go update needs an edit in `caddy/Dockerfile`.
 2. Update Pillow to 13.1.0 when it is released, and the images when fixed ones appear: one at a time, with all tests.
 3. Before public use, check libjpeg-turbo in `pikepdf` and repeat the review.
 
 ## Not covered yet
 
-Backups in another place, someone to receive the monitoring's alarms, automatic updates of the server, load tests, and R2 with real keys
-inside containers. See [DEPLOYMENT_READINESS.md](../backend/DEPLOYMENT_READINESS.md).
+The bucket for the encrypted backups, someone to receive the monitoring's alarms, automatic updates of the server, and load tests on a real server. See [DEPLOYMENT_READINESS.md](../backend/DEPLOYMENT_READINESS.md).

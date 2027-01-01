@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.deps import ACCESS_TOKEN_HEADER
 from app.api.v1.router import router as v1_router
-from app.core.config import Settings, get_settings
+from app.core.config import MULTIPART_OVERHEAD_BYTES, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import Database
@@ -29,8 +29,6 @@ logger = logging.getLogger(__name__)
 UPLOAD_PATH = "/api/v1/files/upload"
 JOBS_PATH = "/api/v1/jobs"
 LIVENESS_PATH = "/api/v1/health"
-# Room for the multipart headers around the file. The file itself is measured separately.
-MULTIPART_OVERHEAD_BYTES = 65_536
 
 
 @asynccontextmanager

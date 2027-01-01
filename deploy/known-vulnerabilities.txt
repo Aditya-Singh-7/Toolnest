@@ -1,4 +1,4 @@
-# Vulnerabilities that were reported and reviewed on 2026-12-30: image, vulnerability, package.
+# Vulnerabilities that were reported and reviewed, last on 2027-01-01: image, vulnerability, package.
 # docker-tests.yml reports everything it finds and marks what is not in this list as new. A line here
 # hides nothing and does not mean that an issue is fixed or harmless. Add a line only after a review.
 backend CVE-2005-2541 tar
@@ -61,6 +61,9 @@ backend CVE-2026-102010 libstdc++6
 backend CVE-2026-102473 dash
 backend CVE-2026-102474 dash
 backend CVE-2026-103995 python
+backend CVE-2026-107495 libssl3t64
+backend CVE-2026-107495 openssl
+backend CVE-2026-107495 openssl-provider-legacy
 backend CVE-2026-107784 python
 backend CVE-2026-114690 gcc-14-base
 backend CVE-2026-114690 libgcc-s1
@@ -98,6 +101,12 @@ backend CVE-2026-124249 python
 backend CVE-2026-125709 gcc-14-base
 backend CVE-2026-125709 libgcc-s1
 backend CVE-2026-125709 libstdc++6
+backend CVE-2026-133887 libssl3t64
+backend CVE-2026-133887 openssl
+backend CVE-2026-133887 openssl-provider-legacy
+backend CVE-2026-136763 libssl3t64
+backend CVE-2026-136763 openssl
+backend CVE-2026-136763 openssl-provider-legacy
 backend CVE-2026-137898 libpam-modules
 backend CVE-2026-137898 libpam-modules-bin
 backend CVE-2026-137898 libpam-runtime
@@ -161,6 +170,12 @@ backend CVE-2026-159504 libsqlite3-0
 backend CVE-2026-16052 python
 backend CVE-2026-161338 libsqlite3-0
 backend CVE-2026-161339 libsqlite3-0
+backend CVE-2026-162305 libsqlite3-0
+backend CVE-2026-162306 libsqlite3-0
+backend CVE-2026-162307 libsqlite3-0
+backend CVE-2026-162312 libsqlite3-0
+backend CVE-2026-162442 libsqlite3-0
+backend CVE-2026-162672 libsqlite3-0
 backend CVE-2026-16742 libsystemd0
 backend CVE-2026-16742 libudev1
 backend CVE-2026-18477 tar
@@ -193,6 +208,9 @@ backend CVE-2026-56391 coreutils
 backend CVE-2026-56392 coreutils
 backend CVE-2026-5704 tar
 backend CVE-2026-6019 python
+backend CVE-2026-72896 libssl3t64
+backend CVE-2026-72896 openssl
+backend CVE-2026-72896 openssl-provider-legacy
 backend CVE-2026-76642 bsdutils
 backend CVE-2026-76642 libblkid1
 backend CVE-2026-76642 liblastlog2-2
@@ -339,17 +357,10 @@ caddy GHSA-q7gw-24fr-5p69 go.opentelemetry.io/otel/sdk/log
 caddy GHSA-q7gw-24fr-5p69 go.opentelemetry.io/otel/trace
 caddy GHSA-vvm8-gf78-28g4 github.com/go-jose/go-jose/v3
 caddy GO-2026-6813 github.com/go-jose/go-jose/v3
-caddy GO-2026-6859 stdlib
 caddy GO-2026-6860 golang.org/x/net
 caddy GO-2026-6866 golang.org/x/net
 caddy GO-2026-6975 go.opentelemetry.io/otel
-caddy GO-2026-7037 stdlib
-caddy GO-2026-7038 stdlib
-caddy GO-2026-7039 stdlib
-caddy GO-2026-7049 stdlib
 caddy GO-2026-7051 golang.org/x/net
-caddy GO-2026-7051 stdlib
-caddy GO-2026-7052 stdlib
 postgres CVE-2025-60876 busybox
 postgres CVE-2025-60876 busybox-binsh
 postgres CVE-2025-60876 ssl_client

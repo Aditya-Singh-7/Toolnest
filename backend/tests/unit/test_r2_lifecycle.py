@@ -19,6 +19,7 @@ from tests.pipeline_cases import Crash
 from tests.unit.test_config import R2
 
 HOUR = 3600
+TEN_MINUTES = 600
 
 
 @pytest.fixture
@@ -44,13 +45,57 @@ def records(cloud, model) -> int:
 def test_retention_settings(cloud):
     assert cloud.settings.file_retention_seconds == HOUR
     assert cloud.settings.file_max_lifetime_seconds == 2 * HOUR
+    assert cloud.settings.unused_upload_seconds == TEN_MINUTES
 
 
-def test_upload_without_a_job_goes_after_an_hour(cloud, server, clock):
-    cloud.upload()
+def test_upload_without_a_job_goes_after_ten_minutes(cloud, server, clock):
+    uploaded = cloud.upload().json()["data"]
+    clock.set(TEN_MINUTES - 1)
+    assert cloud.cleaner.run().files_deleted == 0 and len(server.objects) == 1
+    clock.set(TEN_MINUTES)
+    late = cloud.create(uploaded["file_id"], {"X-Access-Token": uploaded["access_token"]})
+    assert late.status_code == 404
+    assert cloud.cleaner.run().files_deleted == 1 and server.objects == {}
+
+
+def test_upload_with_a_failed_job_stays_for_the_hour(cloud, server, clock):
+    """So that trying again, or with other settings, needs no new upload."""
+    job_id, headers = cloud.submit(pages="99")
+    cloud.runner.run(job_id)
+    assert cloud.status(job_id, headers)["status"] == "failed"
     clock.set(HOUR - 1)
     assert cloud.cleaner.run().files_deleted == 0 and len(server.objects) == 1
     clock.set(HOUR)
+    assert cloud.cleaner.run().files_deleted == 1 and server.objects == {}
+
+
+def test_unused_upload_is_deleted_once_storage_works_again(cloud, server, clock, monkeypatch):
+    cloud.upload()
+    clock.set(TEN_MINUTES)
+    real = cloud.storage.delete
+
+    def broken(_):
+        raise OSError("storage is down")
+
+    monkeypatch.setattr(cloud.storage, "delete", broken)
+    result = cloud.cleaner.run()
+    assert (result.files_failed, result.succeeded, len(server.objects)) == (1, False, 1)
+    monkeypatch.setattr(cloud.storage, "delete", real)
+    assert cloud.cleaner.run().files_deleted == 1 and server.objects == {}
+
+
+def test_upload_that_arrives_after_its_expiry_is_deleted(cloud, server, clock, monkeypatch):
+    """Cleanup has given it up by then. The object must not stay behind without a record."""
+    real = cloud.storage.save
+
+    def slow(*args):
+        clock.set(TEN_MINUTES)
+        assert cloud.cleaner.run().files_deleted == 1
+        real(*args)
+
+    monkeypatch.setattr(cloud.storage, "save", slow)
+    assert cloud.upload().status_code == 503
+    assert len(server.objects) == 1
     assert cloud.cleaner.run().files_deleted == 1 and server.objects == {}
 
 

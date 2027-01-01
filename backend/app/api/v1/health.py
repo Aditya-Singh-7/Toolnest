@@ -18,7 +18,8 @@ from app.api.deps import (
 from app.core.errors import AppError
 from app.core.responses import ErrorResponse, SuccessResponse
 from app.services.heartbeat import seconds_since_cleanup
-from app.services.jobs import count_waiting
+from app.services.jobs import count_service_failures, count_waiting
+from app.services.quota import stored_bytes
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -37,6 +38,15 @@ class CleanupStatus(Liveness):
 
 class QueueStatus(Liveness):
     waiting_jobs: int
+
+
+class UsageStatus(Liveness):
+    stored_bytes: int
+    percent: int
+
+
+class FailureStatus(Liveness):
+    failed_jobs: int
 
 
 _diagnostic_options = {
@@ -91,3 +101,24 @@ def queue_health(session: SessionDep, settings: SettingsDep) -> SuccessResponse[
     if count_waiting(session, settings.queue_max_wait_seconds):
         raise AppError(503, "queue_overdue", "Jobs are waiting too long for a worker")
     return SuccessResponse(data=QueueStatus(waiting_jobs=count_waiting(session)))
+
+
+@router.get("/usage", **_diagnostic_options)
+def usage_health(
+    session: SessionDep, storage: StorageDep, settings: SettingsDep
+) -> SuccessResponse[UsageStatus]:
+    """Fails while the stored files take much of the allowed room, before uploads are refused."""
+    stored = stored_bytes(session, storage.provider)
+    percent = stored * 100 // settings.max_stored_bytes
+    if percent >= settings.storage_alert_percent:
+        raise AppError(503, "storage_filling_up", f"Stored files take {percent}% of the limit")
+    return SuccessResponse(data=UsageStatus(stored_bytes=stored, percent=percent))
+
+
+@router.get("/failures", **_diagnostic_options)
+def failures_health(session: SessionDep, settings: SettingsDep) -> SuccessResponse[FailureStatus]:
+    """Fails if many jobs failed within an hour because of the service, not their files."""
+    failed = count_service_failures(session, 3600)
+    if failed >= settings.failed_jobs_alert:
+        raise AppError(503, "jobs_failing", f"{failed} jobs failed within an hour")
+    return SuccessResponse(data=FailureStatus(failed_jobs=failed))

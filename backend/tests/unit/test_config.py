@@ -128,3 +128,8 @@ def test_maximum_lifetime_covers_the_retention(make_settings):
     with pytest.raises(ConfigurationError, match="FILE_MAX_LIFETIME_SECONDS"):
         make_settings(file_retention_seconds=7200, file_max_lifetime_seconds=7199)
     make_settings(file_retention_seconds=7200, file_max_lifetime_seconds=7200)
+
+
+def test_upload_allowance_has_room_for_the_largest_file(make_settings):
+    with pytest.raises(ConfigurationError, match="UPLOAD_BYTES_PER_HOUR"):
+        make_settings(upload_bytes_per_hour=26_214_400)

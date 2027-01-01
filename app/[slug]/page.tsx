@@ -6,13 +6,14 @@ import { SEO } from '@/lib/seo';
 import { CATEGORY, ALL_TOOLS_PAGE, CONTENT } from '@/lib/content';
 import { toolHtml, categoryHtml, toolsHtml, nameOf } from '@/lib/html';
 import { hasPilot, pilotApi } from '@/lib/pilot-config';
+import { byMode, isCloud } from '@/lib/processing';
 
 export const dynamicParams = false;
 type Props = { params: Promise<{ slug: string }> };
 
 // Meta descriptions for the information pages (the first sentence of the page text is not always the best snippet).
 const STATIC_DESC: Record<string, string> = {
-  about: 'ToolNest is a free collection of PDF, image, text and developer tools that run in your browser. No sign-up or installation needed.',
+  about: 'ToolNest is a free collection of PDF, image, text and developer tools ' + byMode('that run in your browser. ', 'for everyday tasks. ') + 'No sign-up or installation needed.',
   contact: 'Contact ToolNest by email with questions, feedback or a problem with a tool. See which details help us understand the issue.',
 };
 
@@ -22,7 +23,7 @@ export function generateStaticParams() {
 
 type Info = { kind: 'tool' | 'cat' | 'tools' | 'text'; title: string; desc: string };
 function info(slug: string): Info | null {
-  if (SEO[slug] && CONTENT[slug]) return { kind: 'tool', title: SEO[slug][0], desc: SEO[slug][1] };
+  if (SEO[slug] && CONTENT[slug]) return { kind: 'tool', title: SEO[slug][0], desc: isCloud(slug) ? SEO[slug][1].replace(/(,| and processed) in your browser/, '') : SEO[slug][1] };
   if (slug === 'tools') return { kind: 'tools', title: ALL_TOOLS_PAGE.metaTitle, desc: ALL_TOOLS_PAGE.metaDesc };
   if (CATEGORY[slug]) return { kind: 'cat', title: CATEGORY[slug].metaTitle, desc: CATEGORY[slug].metaDesc };
   if (STATIC[slug]) return { kind: 'text', title: STATIC[slug].title, desc: STATIC_DESC[slug] || STATIC[slug].body[0] };

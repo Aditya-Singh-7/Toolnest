@@ -54,6 +54,7 @@ Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`
 | File | Purpose |
 | --- | --- |
 | `lib/pilot-config.ts` | Checks the settings, with one switch for each tool |
+| `lib/processing.ts` | The texts about where files are processed. They follow the same switches |
 | `lib/pdf-pilot.ts` | Requests, polling, messages and the added buttons, for every tool |
 | `app/[slug]/pdf-pilot.tsx` | Loads the pilot on a tool's page, in development only |
 | `app/[slug]/page.tsx` | Decides whether to load it |
@@ -82,9 +83,9 @@ Nothing is sent when a file is chosen. When the user clicks Rotate PDF:
 - No percentage is shown, because `progress` moves in steps and says nothing about the time left.
 - The button is disabled during a run, so repeated clicks do not start a second job.
 - **Cancel**, choosing another file, or leaving the page stops the run and asks the server to delete the
-  job. If no job exists yet, an upload cannot be deleted and expires after an hour.
+  job. If no job exists yet, an upload cannot be deleted and expires after 10 minutes.
 - After a refresh nothing resumes: the file has to be chosen again.
-- Polling stops after 3 minutes. Trying again continues with the same job.
+- After 1 minute the page says that it is still working. Polling stops after 6 minutes. Trying again continues with the same job.
 
 ## Compress PDF
 
@@ -147,10 +148,11 @@ process and the site, then runs `scripts/test-pilot-browser.mjs`:
 - a file over 25 MiB, which must not be uploaded and still rotates in the browser;
 - compressing a photo, a file that cannot get smaller, and the Scanned PDF method, which must not upload;
 - extracting and deleting pages, wrong selections, which must not upload, and the browser versions of both;
+- the label on each page, which must say "cloud" with the pilot and "browser" in a published build;
 - a published build made with every flag set to `true`, which must not contain the pilot;
 - no access token or file name in logs or URLs.
 
-It uses local storage. **Cloudflare R2 is not part of it and has not been tested with a real bucket.**
+It uses local storage. The same 18 tests passed on a laptop on 2027-01-01 with a real R2 bucket, PostgreSQL, Redis and Linux workers.
 
 To run it yourself, start everything as described above with an empty storage directory and
 `RATE_LIMIT_UPLOADS_PER_MINUTE=60`, because the tests upload more than 10 files a minute, send the output of
@@ -167,15 +169,15 @@ a run; then turn the pilot off and rotate again.
 
 ## Known limitations
 
-- It has not been tried in Firefox or Safari, or with files stored in Cloudflare R2.
+- It has not been tried in Firefox or Safari.
 - An upload without a job cannot be deleted early.
 - Deleting on refresh or close is a best effort. If the request is lost, the files expire within 2 hours.
 - The page opens the PDF in the browser first, so files the browser cannot read never reach the server.
 
 ## Before any public use
 
-1. Update the privacy text. `lib/site.ts` says "The tool code does not send your files to our servers", and
-   `lib/content.ts` says files are not uploaded.
+1. Have the [privacy text](DEPLOYMENT_READINESS.md#privacy-text) checked. It changes by itself once `cloudTools` in
+   `lib/pilot-config.ts` lists a tool, so a production connection must go through that function.
 2. Deploy the backend on Linux with HTTPS, and set up the proxy as [README.md](README.md#rate-limits) describes.
 3. Replace the development-only checks deliberately, after a security review.
 

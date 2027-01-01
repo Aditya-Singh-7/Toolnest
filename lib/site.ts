@@ -1,3 +1,4 @@
+import { byMode, CLOUD_NAMES } from './processing';
 // Production domain: set NEXT_PUBLIC_SITE_URL (origin only, e.g. https://your-domain.com) before building.
 // See .env.example and README.md. There is deliberately NO fallback domain: when it is not set,
 // canonical URLs, Open Graph URLs, structured data URLs and the sitemap are omitted instead of pointing to a wrong site.
@@ -51,7 +52,7 @@ export const TOOLS = [
   { id: 'sql-formatter', title: 'SQL Formatter – Free Online Tool', desc: 'Format and minify SQL for easier reading.' },
 ];
 export const CATS: Record<string, { title: string; desc: string }> = {
-  'pdf-tools': { title: 'PDF Tools', desc: 'Merge, split, compress, rotate and edit PDF files in your browser.' },
+  'pdf-tools': { title: 'PDF Tools', desc: 'Merge, split, compress, rotate and edit PDF files' + byMode(' in your browser.', ' online.') },
   'image-tools': { title: 'Image Tools', desc: 'Convert, compress, resize and inspect images, and work with Base64.' },
   'text-tools': { title: 'Text Tools', desc: 'Count, clean, convert and compare text.' },
   'developer-tools': { title: 'Developer Tools', desc: 'Format and convert JSON, HTML, CSS, JavaScript, URLs and Base64.' },
@@ -61,7 +62,7 @@ export const CATS: Record<string, { title: string; desc: string }> = {
 };
 export const STATIC: Record<string, { title: string; body: string[] }> = {
   about: { title: 'About ToolNest', body: [
-    'ToolNest is a free collection of everyday PDF, image, text and developer tools that run in your web browser.',
+    'ToolNest is a free collection of everyday PDF, image, text and developer tools that ' + byMode('run', 'you use') + ' in your web browser.',
     'Our goal is to make common file tasks simple, without installing software or creating an account.',
     '## What you can do',
     '- Merge, split, compress, rotate and watermark PDFs, extract or delete pages, add page numbers and turn images into a PDF.',
@@ -70,14 +71,40 @@ export const STATIC: Record<string, { title: string; body: string[] }> = {
     '- Format JSON, XML, HTML, CSS, JavaScript and SQL, test regular expressions, encode URLs and generate UUIDs and passwords.',
     '- Calculate percentages, exact age and the time between dates.',
     '## How ToolNest works',
-    'Each tool opens in your browser and does its work on your own device. The tool code does not send your files to ToolNest servers. Some tools download open-source code libraries from public CDNs the first time they are used. Results depend on your device, your browser and the files you provide, so always check an output before relying on it.',
+    byMode('Each tool opens in your browser and does its work on your own device. The tool code does not send your files to ToolNest servers.', `Most tools do their work in your browser, and your files stay on your own device. These advanced tools upload your file to our servers when you start them, and the copies are deleted automatically: ${CLOUD_NAMES}.`) + ' Each tool page shows which applies. Some tools download open-source code libraries from public CDNs the first time they are used. Results depend on your device, your browser and the files you provide, so always check an output before relying on it.',
     '## Get in touch',
     'Found a problem, or have an idea for a tool? Please use the Contact page.'] },
-  privacy: { title: 'Privacy Policy', body: ['The ToolNest tools process files inside your browser. The tool code does not send your files to our servers.', 'Your browser downloads code libraries from a public CDN (cdnjs) to run the tools, and the hosting provider may keep standard server logs.', 'If advertising or analytics are added in future, this policy will be updated to describe them, including cookies and data sharing.', 'Questions: see the Contact page.'] },
+  privacy: { title: 'Privacy Policy', body: [
+    'This policy explains where ToolNest processes your files, what is and is not uploaded, and what is kept.',
+    'Every tool page shows, below its introduction, where that tool processes your files.',
+    '## Browser-based processing',
+    byMode('All tools on this site currently work this way.', 'Most tools on this site work this way.') + ' Your browser reads and processes your files, images and text on your own device. The tool code does not send them to our servers.',
+    '## Secure cloud processing',
+    ...byMode([
+      'No tool on this site uses cloud processing at the moment, so none of them uploads your files to us.',
+      'Some advanced PDF tools may use it in future. The pages of those tools will then say so before you add a file, and this policy will explain what is uploaded and when it is deleted.',
+    ], [
+      `These advanced tools process your file on our servers: ${CLOUD_NAMES}.`,
+      '- Upload: your file is uploaded when you start the tool, not when you choose the file. Its real name is not sent.',
+      '- Use: the file is used only to make your result. It is kept in private storage, which can be provided by Cloudflare R2.',
+      '- Deletion: after your download, the page asks our server to delete your file and the result. Otherwise your file expires at the latest 1 hour after the upload and a result 1 hour after it was made, at the latest 2 hours after the upload.',
+      '- Expired copies cannot be opened any more. They are normally deleted within minutes, which can take longer during a technical fault.',
+      '- Records: technical records without file contents are kept for about 7 days. To limit abuse, your internet address is kept in scrambled form for up to 2 hours.',
+      '- Not uploaded: files over 25 MB, and files you compress with the Scanned PDF method. Your browser can process them instead.',
+    ]),
+    '## What your browser downloads',
+    'Some tools download open-source code libraries or language data from the public networks cdnjs and jsDelivr. Your files are not part of these requests, but like any website, these networks can see your internet address and basic browser details. The hosting provider of this site may keep standard server logs.',
+    '## What is saved in your browser',
+    'ToolNest saves your choice of light or dark theme. Your browser may also keep downloaded libraries and language data to load them faster. You can remove both in the settings of your browser.',
+    '## Advertising and analytics',
+    'If advertising or analytics are added in future, this policy will be updated to describe them, including cookies and data sharing.',
+    '## Questions',
+    'Questions about this policy? See the Contact page.',
+    '~Last updated: 1 January 2027'] },
   terms: { title: 'Terms and Conditions', body: [
     'These Terms explain the rules for using ToolNest. By using the website you agree to them. If you do not agree, please do not use the tools.',
     '## Privacy and safety notice',
-    '!Please do not upload highly sensitive, confidential or personal documents (for example identity documents, financial or medical records, or legally privileged files) unless you understand and accept the risks. ToolNest tools are designed to work in your browser, but no website or device can be guaranteed risk-free, and you remain responsible for the files you choose to process.',
+    '!Please do not upload highly sensitive, confidential or personal documents (for example identity documents, financial or medical records, or legally privileged files) unless you understand and accept the risks. ' + byMode('ToolNest tools are designed to work in your browser,', 'Most ToolNest tools work in your browser and some advanced ones upload files to our servers,') + ' but no website or device can be guaranteed risk-free, and you remain responsible for the files you choose to process.',
     '## Acceptable use',
     '- Use ToolNest only for lawful purposes.',
     '- Do not use the site to process content that infringes the rights of others or that you have no right to use.',
@@ -88,8 +115,8 @@ export const STATIC: Record<string, { title: string; body: string[] }> = {
     '- Keep a copy of your original files. Tools create new output files and do not change your originals.',
     '- Check every result before you rely on it, share it or submit it.',
     '- Keep your own device, browser and network secure.',
-    '## File processing and browser-based operations',
-    'ToolNest tools are built to process files in your web browser, on your own device. The tool code does not upload your files to ToolNest servers. To run, your browser may load code libraries and language data from third-party content delivery networks, and the hosting provider may keep standard server logs. Processing speed and results depend on your device, browser and the size and condition of your files. Very large or damaged files may fail or run slowly.',
+    '## How files are processed',
+    byMode('ToolNest tools process files in your web browser, on your own device. The tool code does not upload your files to ToolNest servers.', 'Most ToolNest tools process files in your web browser, on your own device. Some advanced tools upload your file to our servers when you start them, and the copies are temporary. Each tool page shows which applies, and the Privacy Policy explains how long uploaded files are kept.') + ' To run, your browser may load code libraries and language data from third-party content delivery networks, and the hosting provider may keep standard server logs. Processing speed and results depend on your device, browser and the size and condition of your files. Very large or damaged files may fail or run slowly.',
     '## Intellectual property',
     'The ToolNest name, design, text and code are owned by ToolNest or its licensors and may not be copied or reused without permission, except as allowed by law. You keep all rights to the files and content you process. ToolNest does not claim ownership of your content. Third-party libraries used by the site remain the property of their respective owners and are subject to their own licences.',
     '## Service availability and limitations',
@@ -100,7 +127,7 @@ export const STATIC: Record<string, { title: string; body: string[] }> = {
     'We may update these Terms from time to time. The latest version will always be on this page, and continuing to use ToolNest after changes means you accept the updated Terms.',
     '## Contact',
     'Questions about these Terms? See the Contact page.',
-    '~Last updated: 15 November 2026'] },
+    '~Last updated: 1 January 2027'] },
   disclaimer: { title: 'Disclaimer', body: ['Results depend on your device, browser and the files you use. Check every output before relying on it.', 'PDF compression works by rebuilding pages as images, which can remove selectable text and sometimes increases file size.'] },
   contact: { title: 'Contact', body: ['For questions or feedback, email ' + CONTACT_EMAIL + '.'] },
 };

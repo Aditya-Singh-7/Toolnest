@@ -156,10 +156,12 @@ def test_damaged_upload_is_refused_and_not_stored(pipeline):
 def test_stored_files_are_capped(pipeline):
     size = len(make_pdf())
     pipeline.settings.max_stored_bytes = 2 * size + 10
+    pipeline.settings.upload_storage_percent = 100
     job_id, headers = pipeline.submit()
     assert pipeline.upload().status_code == 201
     response = pipeline.upload()
-    assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_unavailable")
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_full")
+    assert int(response.headers["Retry-After"]) > 0
 
     # Results count too. There is no room for this one, so the job is tried again later.
     pipeline.runner.run(job_id)
@@ -168,6 +170,40 @@ def test_stored_files_are_capped(pipeline):
     assert pipeline.upload().status_code == 503, "a file takes room until it is really gone"
     assert pipeline.cleaner.run().files_deleted == 1
     assert pipeline.upload().status_code == 201
+
+
+def test_uploads_leave_room_for_results(pipeline):
+    """The jobs already accepted must not fail because others keep uploading."""
+    size = len(make_pdf())
+    pipeline.settings.max_stored_bytes = 4 * size
+    pipeline.settings.upload_storage_percent = 50
+    job_id, headers = pipeline.submit()
+    assert [pipeline.upload().status_code for _ in range(2)] == [201, 503]
+    pipeline.runner.run(job_id)
+    assert pipeline.status(job_id, headers)["status"] == "completed"
+
+
+def test_results_of_one_upload_are_capped(pipeline, monkeypatch):
+    """Otherwise one upload could fill the storage, because every setting makes another result."""
+    file_id, headers = upload(pipeline)
+    monkeypatch.setattr("app.services.quota.RESULTS_EXTRA_BYTES", 100)
+
+    def turn(angle):
+        job_id = pipeline.create(file_id, headers, angle=angle).json()["data"]["job_id"]
+        pipeline.runner.run(job_id)
+        return job_id, pipeline.status(job_id, headers)
+
+    first, job = turn(90)
+    assert [job["status"], turn(180)[1]["status"]] == ["completed"] * 2
+    refused = turn(270)[1]
+    assert (refused["status"], refused["error"]["code"]) == ("failed", "too_many_results")
+    # Another visitor's upload is not affected, and deleting a result makes room again.
+    other, others = pipeline.submit()
+    pipeline.runner.run(other)
+    assert pipeline.status(other, others)["status"] == "completed"
+    pipeline.client.delete(f"/api/v1/jobs/{first}", headers=headers)
+    pipeline.cleaner.run()
+    assert turn(270)[1]["status"] == "completed"
 
 
 def test_temporary_failure_is_retried(pipeline, monkeypatch):

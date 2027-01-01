@@ -124,8 +124,9 @@ already installs Pillow, which is now pinned in `requirements.txt` because this 
 against that bucket for 2 hours with unchanged limits, and every check passed: all four tools, cancellation, a refused save and a refused
 deletion that were repeated, a killed worker, a killed upload, and deletion after the 1-hour and 2-hour limits.
 
-That test ran on Windows with SQLite and a Redis imitation, so R2 together with PostgreSQL, Redis and Linux isolation is still untested, and
-so is a long R2 outage. The computer stopped the test for lack of memory after 66 minutes. It continued about a minute later with
+R2 together with PostgreSQL, Redis and Linux isolation was tested on 2026-12-31 and 2027-01-01, including 32 seconds without R2. A longer outage is untested.
+
+The 2-hour test ran on Windows with SQLite and a Redis imitation. The computer stopped the test for lack of memory after 66 minutes. It continued about a minute later with
 the same database and files, and a new access token for the last result. The upload that was killed never reached R2, so
 deleting an object that arrives without its record being completed is tested only with the simulated service.
 
@@ -173,6 +174,7 @@ deleting an object that arrives without its record being completed is tested onl
 
   | File | Deleted at the next cleanup after |
   | --- | --- |
+  | Upload that no job used | 10 minutes |
   | Upload | 1 hour, or the end of an accepted job that is still using it |
   | Result | 1 hour, but at most 2 hours after the upload |
   | Of a cancelled job | the cancellation |

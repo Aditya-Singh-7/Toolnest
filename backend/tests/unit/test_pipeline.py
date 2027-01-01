@@ -57,7 +57,8 @@ def test_failed_save_leaves_no_usable_file(pipeline, monkeypatch, read_logs):
 
 def test_low_disk_space_refuses_uploads(make_pipeline):
     with make_pipeline(storage_min_free_bytes=2**62) as pipeline:
-        assert pipeline.upload().status_code == 503
+        response = pipeline.upload()
+        assert (response.status_code, response.json()["error"]["code"]) == (503, "storage_full")
 
 
 def test_access_requires_the_right_token(pipeline):

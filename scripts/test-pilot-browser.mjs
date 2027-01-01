@@ -116,6 +116,8 @@ const choose = (selector, value) => run(`(() => { const e = document.querySelect
 async function open(site, file, tool = 'rotate-pdf') {
   await page('Page.navigate', { url: `${site}/${tool}/` });
   await until('page', () => run(`location.href.startsWith('${site}/${tool}/') && document.readyState === 'complete' && !!document.querySelector('#tool .drop')`), 90);
+  // The label must say what the tool does: only the pilots upload.
+  assert.equal(await run(`document.querySelector('.proc').dataset.mode`), site === WEB ? 'cloud' : 'browser');
   requests.length = 0;
   const { root } = await page('DOM.getDocument');
   const { nodeId } = await page('DOM.querySelector', { nodeId: root.nodeId, selector: '#tool input[type=file]' });

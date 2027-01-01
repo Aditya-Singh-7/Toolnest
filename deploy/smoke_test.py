@@ -217,7 +217,7 @@ for name in sys.argv[1:]:
 
 
 def pipeline(web: Web, options: argparse.Namespace) -> None:
-    services = ("database", "redis", "storage", "cleanup", "queue")
+    services = ("database", "redis", "storage", "cleanup", "queue", "usage", "failures")
 
     def diagnose() -> dict[str, str]:
         return dict(line.split() for line in inside("api", "python", "-c", DIAGNOSTICS, *services).splitlines())
@@ -288,8 +288,11 @@ def containers(_: Web, options: argparse.Namespace) -> None:
     ports = set(container("caddy")["HostConfig"]["PortBindings"])
     check("only 80 and 443 are published", ports == {"80/tcp", "443/tcp"}, ports)
     limits = container("worker")["HostConfig"]
-    check("worker limits", (limits["Memory"], limits["NanoCpus"], limits["PidsLimit"]) == (2560 * 2**20, 1_500_000_000, 128))
-    check("worker memory in effect", inside("worker", "cat", "/sys/fs/cgroup/memory.max").strip() == str(2560 * 2**20))
+    check("worker limits", (limits["Memory"], limits["NanoCpus"], limits["PidsLimit"]) == (3584 * 2**20, 1_500_000_000, 128))
+    check("worker memory in effect", inside("worker", "cat", "/sys/fs/cgroup/memory.max").strip() == str(3584 * 2**20))
+    settings = python_inside("worker", "from app.core.config import get_settings as g; print(g().worker_threads, g().job_memory_limit_mb)")
+    threads, job = map(int, settings.split())
+    check("worker memory fits its threads", threads * job + 512 <= 3584, settings)
 
     for service in SERVICES:
         status = dict(line.split(":\t", 1) for line in inside(service, "cat", "/proc/1/status").splitlines() if ":\t" in line)
@@ -304,6 +307,8 @@ def containers(_: Web, options: argparse.Namespace) -> None:
             "print(any(n in e for e in found for n in (b'DATABASE_URL', b'HEALTH_TOKEN', b'R2_SECRET')))"
         )
         check(f"no secrets in the environment of {service}", python_inside(service, names) == "False")
+        answer = python_inside(service, LEAKS)
+        check(f"no secret values in the processes of {service}", re.fullmatch(r"[1-9]\d* secrets, 0 found", answer), answer)
 
     if options.secrets:
         everything += docker("compose", "logs", "--no-color")
@@ -315,6 +320,26 @@ def containers(_: Web, options: argparse.Namespace) -> None:
         }
         check("secrets were found to look for", len(values) >= 5, len(values))
         check("no secret in docker inspect, logs or image history", not any(value in everything for value in values))
+
+
+# The values themselves, under whatever name. Prints only how many there are and how many were found.
+LEAKS = """
+from pathlib import Path
+from urllib.parse import urlsplit
+lines = [line.partition("=") for line in Path("/opt/toolnest/backend/.env").read_text().splitlines()]
+values = {value.strip().strip("'\\"") for name, _, value in lines if name.strip() in
+          ("DATABASE_URL", "REDIS_URL", "HEALTH_TOKEN", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")}
+values |= {urlsplit(value).password for value in values if "://" in value}
+values = {value.encode() for value in values if value}
+places = b""
+for entry in Path("/proc").glob("[0-9]*"):
+    for name in ("environ", "cmdline"):
+        try:
+            places += (entry / name).read_bytes() + b"\\0"
+        except OSError:
+            pass
+print(f"{len(values)} secrets, {sum(value in places for value in values)} found")
+"""
 
 
 REACH = """

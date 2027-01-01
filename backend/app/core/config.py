@@ -15,6 +15,8 @@ ENV_FILE = BACKEND_DIR / ".env"
 # Folders the website build publishes. Uploaded files must never end up there.
 PUBLIC_DIRS = (BACKEND_DIR.parent / "public", BACKEND_DIR.parent / "out")
 PLACEHOLDER = "change-me"
+# Room for the multipart headers around an uploaded file. The file itself is measured separately.
+MULTIPART_OVERHEAD_BYTES = 65_536
 
 
 class ConfigurationError(RuntimeError):
@@ -55,12 +57,14 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=26_214_400, ge=1024, le=1_073_741_824)
     upload_timeout_seconds: float = Field(default=120, gt=0, le=3600)
     download_timeout_seconds: float = Field(default=300, gt=0, le=3600)
-    max_concurrent_uploads: int = Field(default=10, ge=1, le=1000)
+    max_concurrent_uploads: int = Field(default=20, ge=1, le=1000)
 
     # Per visitor (IP address)
     max_concurrent_uploads_per_visitor: int = Field(default=3, ge=1)
     rate_limit_uploads_per_minute: int = Field(default=10, ge=1)
     rate_limit_uploads_per_hour: int = Field(default=60, ge=1)
+    # 300 MB. At least one file of the largest size must fit: see _check_upload_allowance
+    upload_bytes_per_hour: int = Field(default=314_572_800, ge=1024)
     rate_limit_jobs_per_minute: int = Field(default=20, ge=1)
     # Everything else: status, download, delete and diagnostics
     rate_limit_requests_per_minute: int = Field(default=240, ge=1)
@@ -71,6 +75,10 @@ class Settings(BaseSettings):
     storage_min_free_bytes: int = Field(default=1_073_741_824, ge=0)
     # Uploads and results together, for either provider
     max_stored_bytes: int = Field(default=5_368_709_120, ge=1024)
+    # Uploads may fill only this part, so that the jobs already accepted can store their results
+    upload_storage_percent: int = Field(default=90, ge=1, le=100)
+    # The usage diagnostic reports a problem from here on
+    storage_alert_percent: int = Field(default=70, ge=1, le=100)
     r2_endpoint_url: str | None = None
     r2_bucket: str | None = None
     r2_access_key_id: SecretStr | None = None
@@ -78,6 +86,8 @@ class Settings(BaseSettings):
     r2_region: str = "auto"
 
     # Retention
+    # An upload that no job has used. The first job extends it to FILE_RETENTION_SECONDS
+    unused_upload_seconds: int = Field(default=600, ge=300, le=604_800)
     file_retention_seconds: int = Field(default=3600, ge=600, le=604_800)
     # Counted from the upload. Nothing derived from a file is offered for longer than this.
     file_max_lifetime_seconds: int = Field(default=7200, ge=600, le=604_800)
@@ -86,6 +96,9 @@ class Settings(BaseSettings):
     cleanup_max_age_seconds: int = Field(default=600, ge=60)
     # The queue diagnostic reports a problem if a job has waited longer than this for a worker
     queue_max_wait_seconds: int = Field(default=180, ge=10)
+    # The failures diagnostic reports a problem if this many jobs failed within an hour for reasons
+    # that lie with the service, not with the file
+    failed_jobs_alert: int = Field(default=10, ge=1)
 
     # Jobs and workers
     max_active_jobs: int = Field(default=100, ge=1)
@@ -178,6 +191,12 @@ class Settings(BaseSettings):
     def _check_retention(self) -> "Settings":
         if self.file_max_lifetime_seconds < self.file_retention_seconds:
             raise ValueError("FILE_MAX_LIFETIME_SECONDS must not be below FILE_RETENTION_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def _check_upload_allowance(self) -> "Settings":
+        if self.upload_bytes_per_hour < self.max_upload_bytes + MULTIPART_OVERHEAD_BYTES:
+            raise ValueError("UPLOAD_BYTES_PER_HOUR must have room for a file of MAX_UPLOAD_BYTES")
         return self
 
     @model_validator(mode="after")

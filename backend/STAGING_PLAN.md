@@ -1,12 +1,19 @@
 # ToolNest private staging environment
 
-**Status on 2026-12-30:** step 1 in section 7 is done: the Docker files are written, and all their tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/52751481329) at `1574db5`. The server and everything after it still wait for approval.
+**Status on 2027-01-01:** step 1 in section 7 is done: the Docker files are written, and all their tests passed in [GitHub Actions](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/53028504188) at `6d58a43`. The same setup also passed on a laptop with a real R2 bucket. The server and everything after it still wait for approval; [STAGING_SETUP.md](../deploy/STAGING_SETUP.md) has every command for them.
 Nothing has been bought, set up or deployed.
 
 **Goal:** run the backend on one private server, reachable only by you, to test it under real conditions. The public site, `main` and the pilot's default stay unchanged.
 
+```text
+Your address only -> Caddy (443) --+-> website: plain files
+                                   +-> API ---> PostgreSQL, Redis   (internal network, no ports)
+                                   worker, cleanup ---^
+                                   API, worker, cleanup ---> Cloudflare R2 (private bucket)
+```
+
 ## 1. Server and monthly cost
-- **Server:** Hostinger KVM 2 with Ubuntu 24.04: 2 processor cores, 8 GB memory, 100 GB disk. Our services are capped at about 4.6 GB, so KVM 1 (4 GB, 1 core) would force smaller limits and one job at a time.
+- **Server:** Hostinger KVM 2 with Ubuntu 24.04: 2 processor cores, 8 GB memory, 100 GB disk. Our services are capped at 5.75 GB, with [three jobs at once](../deploy/README.md#worker-size). KVM 1 (4 GB, 1 core) would allow only one.
 - **Price:** about $9 a month on a 24-month term, so roughly $215 up front, then about $15 a month ([1](https://host-compass.com/en/blog/hostinger-vps-pricing), [2](https://vpsgrade.com/hostinger-kvm-vps-prices-renewal/)). These are review sites; check Hostinger's checkout for tax and the price of a shorter term.
 - **R2:** expected $0. The [free allowance](https://developers.cloudflare.com/r2/pricing/) is 10 GB, 1 million writes and 10 million reads a month, and our storage cap is 5 GiB. Extra storage is $0.015 per GB.
 - **Optional:** Hostinger daily backups, [about $6 a month](https://www.hostinger.com/support/1665153-how-to-activate-daily-backups/). Not needed for staging.
@@ -33,11 +40,11 @@ Nothing has been bought, set up or deployed.
 
 ## 5. Cloudflare R2
 - Start with local storage. Once that is stable, switch to a private bucket with a key limited to it, and a rule that deletes objects after 1 day.
-- Test upload, download, deletion, expiry, a wrong key and an R2 outage. A real bucket has so far been tested only from a Windows laptop, without PostgreSQL and Redis.
+- Test upload, download, deletion, expiry, a wrong key and an R2 outage. All of this has passed on a laptop with the same containers, but not on a server.
 
 ## 6. Backup, monitoring and cleanup
-- **Backup:** an encrypted database copy each night in a separate private bucket, kept for 7 days, with one practice restore. User PDFs are deliberately not backed up.
-- **Monitoring:** every 5 minutes the server checks the API, database, Redis, cleanup, disk and memory, then signals a free outside service, which emails you if the signal stops.
+- **Backup:** an encrypted database copy each night in a separate private bucket, kept for 8 days, with one practice restore. User PDFs are deliberately not backed up.
+- **Monitoring:** every 5 minutes the server checks the containers, database, Redis, storage and its use, cleanup, queue, failed jobs, disk and backups, then signals a free outside service, which emails you if the signal stops.
 - **Cleanup:** runs every minute as now. Logs are size-limited, and system security updates are automatic.
 
 ## 7. Order of work
@@ -48,10 +55,7 @@ Nothing has been bought, set up or deployed.
 5. Report the results. Staging passes if every test succeeds, one restore works, and it runs for 7 days without an unexplained alert.
 
 ## 8. Still needed before public deployment
-- Privacy text that covers uploads, retention, Cloudflare and Hostinger, plus terms of use and an abuse contact.
-- Protection from abuse spread over many addresses, such as Cloudflare's proxy or Turnstile.
-- Vulnerability scans between pushes, a Caddy image with [the Go fixes](../deploy/README.md#known-vulnerabilities), and a plan for changing passwords and handling incidents.
-- A security review by someone else, and a separate production server.
+See the list in [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md#before-public-use), plus a separate production server.
 
 ## 9. Main risks
 - **Privacy:** Hostinger's weekly server backups could keep uploaded PDFs beyond our 2-hour limit. Use only sample files until R2 is on, and turn those backups off if possible.

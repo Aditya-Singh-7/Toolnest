@@ -2,7 +2,9 @@
 # Copies the database, and proves that a copy can be restored. Run it from deploy/. See README.md.
 #   bash backup.sh create /var/backups/toolnest       a new copy; deletes its own after KEEP_DAYS (7)
 #   bash backup.sh check /var/backups/toolnest/X.dump restores X into a throwaway database
-# Neither changes the running database. User files are never part of a copy.
+#   bash backup.sh send /var/backups/toolnest REMOTE:BUCKET    encrypts the newest copy and sends it elsewhere
+#   bash backup.sh open X.dump.age PRIVATE_KEY FOLDER          decrypts X. Never on the server: see README.md
+# None changes the running database. User files are never part of a copy.
 set -euo pipefail
 umask 077
 
@@ -21,6 +23,38 @@ create() {
   # Only now, so that a failing backup never costs an old one.
   find "$folder" -maxdepth 1 -type f \( -name "toolnest-*Z.dump" -o -name "toolnest-*Z.dump.sha256" \) \
     -mmin "+$((${KEEP_DAYS:-7} * 1440))" -delete
+  echo "Saved $folder/$name"
+}
+
+send() {
+  local folder=$1 place=$2 key=${BACKUP_PUBLIC_KEY:-/etc/toolnest/backup-public-key} newest sum
+  newest=$(find "$folder" -maxdepth 1 -type f -name "toolnest-*Z.dump" | sort | tail -n 1)
+  if [ -z "$newest" ]; then echo "No backup in $folder" >&2; exit 1; fi
+  (cd "$folder" && sha256sum --check --quiet "$(basename "$newest").sha256")
+  part=$(mktemp -d "$folder/.send.XXXXXX")
+  trap 'rm -rf "$part"' EXIT
+  # For a public key only, so nothing on this server can open the copy again.
+  age --encrypt --recipients-file "$key" --output "$part/copy.age" "$newest"
+  rclone copyto "$part/copy.age" "$place/$(basename "$newest").age"
+  # Read back, because only what arrived counts.
+  sum=$(sha256sum < "$part/copy.age")
+  if [ "$(rclone cat "$place/$(basename "$newest").age" | sha256sum)" != "$sum" ]; then
+    echo "The copy that arrived is different" >&2; exit 1
+  fi
+  touch -r "$newest" "$folder/last-sent"
+  echo "Sent $(basename "$newest").age"
+}
+
+open() {
+  local file=$1 key=$2 folder=$3 name
+  name=$(basename "$file" .age)
+  mkdir -p "$folder"
+  if [ -e "$folder/$name" ]; then echo "$folder/$name already exists" >&2; exit 1; fi
+  # age refuses a copy that was changed or cut off.
+  part="$folder/.$name.part"
+  trap 'rm -f "$part"' EXIT
+  age --decrypt --identity "$key" --output "$part" "$file"
+  (cd "$folder" && mv -n ".$name.part" "$name" && sha256sum "$name" > "$name.sha256")
   echo "Saved $folder/$name"
 }
 
@@ -51,6 +85,6 @@ check() {
 }
 
 case "${1:-} $#" in
-  "create 2" | "check 2") "$1" "$2" ;;
-  *) sed -n '2,5p' "$0" >&2; exit 2 ;;
+  "create 2" | "check 2" | "send 3" | "open 4") "$@" ;;
+  *) sed -n '2,7p' "$0" >&2; exit 2 ;;
 esac

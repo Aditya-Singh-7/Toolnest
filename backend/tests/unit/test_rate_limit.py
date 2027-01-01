@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import fakeredis
 import httpx2
@@ -7,7 +8,7 @@ import redis.exceptions
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.middleware import rate_limit
-from app.middleware.rate_limit import RateLimitMiddleware, visitor
+from app.middleware.rate_limit import HOUR, RateLimitMiddleware, seconds_until_room, visitor
 
 UPLOAD, JOBS = "/api/v1/files/upload", "/api/v1/jobs"
 STATUS = f"{JOBS}/00000000-0000-0000-0000-000000000000"
@@ -169,7 +170,7 @@ def test_without_redis_uploads_stop_but_jobs_stay_reachable(limited, monkeypatch
             "uploads_unavailable",
         )
         job_id = limited.create(file["file_id"], headers).json()["data"]["job_id"]
-        assert {limited.status(job_id, headers)["status"] for _ in range(5)} == {"queued"}
+        assert {limited.status(job_id, headers)["status"] for _ in range(2)} == {"queued"}
         assert len(calls) == 1, "Redis is left alone for a while after a failure"
     assert "secret-host" not in str(read_logs())
     monkeypatch.setattr(rate_limit, "REDIS_PAUSE_SECONDS", 0)
@@ -177,54 +178,248 @@ def test_without_redis_uploads_stop_but_jobs_stay_reachable(limited, monkeypatch
     assert limited.upload().status_code == 201
 
 
-def test_simultaneous_uploads_per_visitor(make_settings):
-    """One visitor cannot hold every upload slot."""
-    settings = make_settings(max_concurrent_uploads_per_visitor=2)
-    store = fakeredis.FakeRedis()
+class Uploads:
+    """API processes that share one Redis, with an application that finishes only when told to."""
 
-    class App:
-        class state:
-            redis = store
+    def __init__(self, settings, processes=1, status=201):
+        self.redis = store = fakeredis.FakeRedis(server=fakeredis.FakeServer())
+        self.release, self.arrivals, self.status = asyncio.Event(), asyncio.Queue(), status
 
-    async def run():
-        release, arrivals, answers = asyncio.Event(), asyncio.Queue(), {}
+        class App:
+            class state:
+                redis = store
 
-        async def slow(scope, receive, send):
-            arrivals.put_nowait(1)
-            await release.wait()
-
-        async def send_to(name, message):
-            if message["type"] == "http.response.start":
-                answers[name] = message["status"]
-
-        middleware = RateLimitMiddleware(
-            slow, settings, upload_path=UPLOAD, jobs_path=JOBS, exempt="/health"
-        )
-
-        def upload(name, address):
-            scope = {"type": "http", "path": UPLOAD, "client": (address, 1), "app": App}
-            return asyncio.create_task(
-                middleware(scope, None, lambda message: send_to(name, message))
+        self.app = App
+        self.processes = [
+            RateLimitMiddleware(
+                self.slow, settings, upload_path=UPLOAD, jobs_path=JOBS, exempt="/health"
             )
+            for _ in range(processes)
+        ]
 
-        tasks = [upload("first", "a"), upload("second", "a")]
-        await arrivals.get()
-        await arrivals.get()
-        await upload("third", "a")
-        other = upload("other", "b")
-        await arrivals.get()
-        assert answers == {"third": 429}
+    async def slow(self, scope, receive, send):
+        self.arrivals.put_nowait(1)
+        await self.release.wait()
+        await receive()
+        await send({"type": "http.response.start", "status": self.status, "headers": []})
+
+    def start(self, address, size: int | None = 1000, process=0, received=None):
+        """Begin an upload. The task ends with its status and error code."""
+
+        async def run():
+            answer = {}
+
+            async def receive():
+                return {"type": "http.request", "body": b"x" * (received or size or 0)}
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    answer["status"] = message["status"]
+                elif message.get("body"):
+                    answer["error"] = json.loads(message["body"])["error"]["code"]
+
+            headers = [] if size is None else [(b"content-length", str(size).encode())]
+            scope = {"type": "http", "path": UPLOAD, "client": (address, 1), "app": self.app}
+            await self.processes[process](scope | {"headers": headers}, receive, send)
+            return answer.get("status"), answer.get("error")
+
+        return asyncio.create_task(run())
+
+    async def accept(self, *args, **kwargs):
+        task = self.start(*args, **kwargs)
+        await self.arrivals.get()
+        return task
+
+    async def settle(self, tasks):
+        """Until each upload is either refused or has reached the application."""
+        for _ in range(1000):
+            if sum(task.done() for task in tasks) + self.arrivals.qsize() == len(tasks):
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("some uploads got no answer")
+
+    def in_progress(self) -> int:
+        return self.redis.zcard("toolnest:uploading:all")
+
+    def counted_bytes(self) -> int:
+        return sum(int(self.redis.get(key)) for key in self.redis.keys("*upload-bytes*"))
+
+
+def run_async(test):
+    asyncio.run(asyncio.wait_for(test(), 20))
+
+
+def test_simultaneous_uploads_per_visitor(make_settings):
+    """One visitor cannot hold every upload slot, whichever process they reach."""
+    settings = make_settings(max_concurrent_uploads_per_visitor=2)
+
+    async def test():
+        uploads = Uploads(settings, processes=2)
+        tasks = [await uploads.accept("a", process=0), await uploads.accept("a", process=1)]
+        for process in (0, 1):
+            assert await uploads.start("a", process=process) == (429, "uploads_in_progress")
+        other = await uploads.accept("b", process=1)
         # A cancelled upload gives its place back like a finished one.
         tasks[0].cancel()
         await asyncio.gather(tasks[0], return_exceptions=True)
-        again = upload("again", "a")
-        await arrivals.get()
-        release.set()
-        await asyncio.gather(tasks[1], other, again)
-        assert not middleware._uploading
+        again = await uploads.accept("a", process=1)
+        uploads.release.set()
+        assert await asyncio.gather(tasks[1], other, again) == [(201, None)] * 3
+        assert uploads.in_progress() == 0
 
-    asyncio.run(asyncio.wait_for(run(), 10))
-    store.close()
+    run_async(test)
+
+
+def test_simultaneous_uploads_in_total(make_settings):
+    settings = make_settings(max_concurrent_uploads=3)
+
+    async def test():
+        uploads = Uploads(settings, processes=2)
+        tasks = [await uploads.accept(f"visitor-{n}", process=n % 2) for n in range(3)]
+        assert await uploads.start("late", process=1) == (503, "too_many_uploads")
+        uploads.release.set()
+        await asyncio.gather(*tasks)
+        assert await uploads.start("late", process=1) == (201, None)
+
+    run_async(test)
+
+
+def test_many_uploads_at_the_same_moment(make_settings):
+    settings = make_settings(max_concurrent_uploads_per_visitor=3)
+
+    async def test():
+        uploads = Uploads(settings, processes=3)
+        tasks = [uploads.start("a", process=n % 3) for n in range(9)]
+        await uploads.settle(tasks)
+        assert uploads.arrivals.qsize() <= 3
+        uploads.release.set()
+        answers = await asyncio.gather(*tasks)
+        assert set(answers) == {(201, None), (429, "uploads_in_progress")}
+
+    run_async(test)
+
+
+def test_place_of_a_crashed_process_becomes_free(make_settings, clock):
+    settings = make_settings(max_concurrent_uploads_per_visitor=1, upload_timeout_seconds=60)
+
+    async def test():
+        uploads = Uploads(settings, processes=2)
+        lost = await uploads.accept("a", process=0)
+        clock.now += 60
+        assert await uploads.start("a", process=1) == (429, "uploads_in_progress")
+        clock.now += rate_limit.PLACE_MARGIN_SECONDS + 1
+        again = await uploads.accept("a", process=1)
+        lost.cancel()
+        uploads.release.set()
+        assert await again == (201, None)
+
+    run_async(test)
+
+
+MB = 1024**2
+BYTES = {
+    "max_upload_bytes": MB,
+    "upload_bytes_per_hour": 3 * MB,
+    "rate_limit_uploads_per_minute": 99,
+}
+
+
+def test_bytes_per_hour(make_settings, clock):
+    settings = make_settings(**BYTES)
+
+    async def test():
+        uploads = Uploads(settings, processes=2)
+        uploads.release.set()
+        assert [await uploads.start("a", MB, n % 2) for n in range(3)] == [(201, None)] * 3
+        for process in (0, 1):
+            assert await uploads.start("a", 1, process) == (429, "upload_allowance_used")
+        assert uploads.counted_bytes() == 3 * MB, "refused uploads take nothing"
+        assert await uploads.start("b", MB) == (201, None)
+        # The next clock hour is no fresh start: the allowance comes back bit by bit.
+        clock.now += HOUR
+        assert await uploads.start("a", MB) == (429, "upload_allowance_used")
+        clock.now += HOUR // 3
+        assert await uploads.start("a", MB) == (201, None)
+        assert await uploads.start("a", MB) == (429, "upload_allowance_used")
+
+    run_async(test)
+
+
+def test_only_stored_bytes_count(make_settings):
+    settings = make_settings(**BYTES)
+
+    async def test():
+        failing = Uploads(settings, status=422)
+        failing.release.set()
+        assert [(await failing.start("a", MB))[0] for _ in range(5)] == [422] * 5
+        assert failing.counted_bytes() == failing.in_progress() == 0
+        # Without a length, the largest size is reserved, and what arrived is counted.
+        chunked = Uploads(settings)
+        chunked.release.set()
+        assert await chunked.start("a", None, received=500) == (201, None)
+        assert chunked.counted_bytes() == 500
+
+    run_async(test)
+
+
+def test_simultaneous_uploads_cannot_pass_the_allowance(make_settings):
+    settings = make_settings(**BYTES, max_concurrent_uploads_per_visitor=99)
+
+    async def test():
+        uploads = Uploads(settings, processes=3)
+        tasks = [uploads.start("a", MB, n % 3) for n in range(9)]
+        await uploads.settle(tasks)
+        uploads.release.set()
+        accepted = (await asyncio.gather(*tasks)).count((201, None))
+        assert 1 <= accepted <= 3 and uploads.counted_bytes() == accepted * MB
+
+    run_async(test)
+
+
+def test_an_allowance_answer_says_how_long_to_wait(make_pipeline, clock):
+    limits = {"max_upload_bytes": 1024, "upload_bytes_per_hour": 70_000}
+    with make_pipeline(**limits, rate_limit_uploads_per_hour=999) as pipeline:
+        pipeline.app.state.redis.incrby(
+            f"toolnest:rate:upload-bytes:3600:{clock.now // HOUR}:{_hashed(pipeline)}", 69_900
+        )
+        response = pipeline.upload()
+    error = response.json()["error"]
+    assert (response.status_code, error["code"]) == (429, "upload_allowance_used")
+    assert 0 < int(response.headers["Retry-After"]) <= 2 * HOUR
+    assert "minutes" in error["message"]
+
+
+def _hashed(pipeline) -> str:
+    pipeline.upload()
+    return pipeline.app.state.redis.keys("*upload-bytes*")[0].decode().rsplit(":", 1)[1]
+
+
+@pytest.mark.parametrize("before", [0, 1, 40, 100])
+@pytest.mark.parametrize("current", [0, 1, 40, 100])
+@pytest.mark.parametrize("passed", [0, 1, 1800, 3599])
+def test_waiting_as_told_is_enough(before, current, passed):
+    """Nobody is sent away twice, and nobody waits a minute more than needed."""
+
+    def fits(wait):
+        moment = passed + wait
+        hours, moment = divmod(moment, HOUR)
+        old, new = [(before, current), (current, 0), (0, 0)][hours]
+        return seconds_until_room(old, new, 30, 100, moment) == 0
+
+    wait = seconds_until_room(before, current, 30, 100, passed)
+    assert fits(wait)
+    assert wait == 0 or not fits(max(0, wait - 60))
+
+
+def test_without_redis_other_requests_are_still_limited(limited, monkeypatch, clock):
+    def down(*_, **__):
+        raise redis.exceptions.ConnectionError
+
+    monkeypatch.setattr(limited.app.state.redis, "pipeline", down)
+    assert [ask(limited.app, "203.0.113.1") for _ in range(3)] == [401, 401, 429]
+    assert ask(limited.app, "203.0.113.2") == 401
+    clock.now += 60
+    assert ask(limited.app, "203.0.113.1") == 401
 
 
 def test_the_pilot_stays_within_the_default_limits(make_settings):

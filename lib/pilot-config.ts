@@ -30,3 +30,6 @@ export function pilotApi(tool: PilotTool, env: Env, warn: (message: string) => v
   warn(`Pilot for ${tool} is off: NEXT_PUBLIC_API_BASE_URL must be a local address such as http://localhost:8000, without a path.`);
   return null;
 }
+
+/** The tools that upload files in this environment. The website's privacy texts follow this list. */
+export const cloudTools = (env: Env) => (Object.keys(FLAGS) as PilotTool[]).filter((tool) => pilotApi(tool, env, () => {}) !== null);

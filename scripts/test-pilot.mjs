@@ -2,7 +2,7 @@
 // Run: npm run test:pilot
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hasPilot, pilotApi } from '../lib/pilot-config.ts';
+import { cloudTools, hasPilot, pilotApi } from '../lib/pilot-config.ts';
 import { MAX_UPLOAD_BYTES, PilotSession } from '../lib/pdf-pilot.ts';
 
 const API = 'http://localhost:8000';
@@ -51,6 +51,15 @@ test('the pilot is off unless every condition is met', () => {
   for (const url of [undefined, '', 'localhost:8000', 'https://api.example.com', 'http://localhost.example.com', 'http://localhost:8000/api', 'http://u:p@localhost:8000', 'javascript:alert(1)']) {
     assert.equal(api({ NEXT_PUBLIC_API_BASE_URL: url }), null, String(url));
   }
+});
+
+test('only tools that really upload are described as cloud tools', () => {
+  const all = { NODE_ENV: 'development', NEXT_PUBLIC_API_BASE_URL: API };
+  assert.deepEqual(cloudTools(all), []);
+  for (const name of ['ROTATE_PDF', 'COMPRESS_PDF', 'EXTRACT_PDF_PAGES', 'DELETE_PDF_PAGES']) all[`NEXT_PUBLIC_${name}_BACKEND_PILOT`] = 'true';
+  assert.deepEqual(cloudTools(all), ['rotate-pdf', 'compress-pdf', 'extract-pdf-pages', 'delete-pdf-pages']);
+  assert.deepEqual(cloudTools({ ...all, NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT: 'false' }), ['rotate-pdf', 'extract-pdf-pages', 'delete-pdf-pages']);
+  assert.deepEqual(cloudTools({ ...all, NODE_ENV: 'production' }), [], 'a published build works in the browser');
 });
 
 test('each tool has a switch of its own', () => {
@@ -167,10 +176,23 @@ test('short interruptions while waiting are tolerated, long ones are reported', 
   assert.equal(t.names().filter((n) => n === 'status').length, 4);
 });
 
-test('waiting ends after three minutes', async () => {
+test('a slow job is announced once, and still finishes after five minutes', async () => {
+  let polls = 0;
+  const t = setup({ status: () => job(++polls < 105 ? 'processing' : 'completed') });
+  await t.run();
+  assert.deepEqual(t.states, ['uploading', 'queued', 'processing', 'slow', 'downloading']);
+});
+
+test('a used-up upload allowance says how long to wait', async () => {
+  const refuse = (seconds) => () => new Response('{}', { status: 429, headers: { 'Retry-After': String(seconds) } });
+  await assert.rejects(setup({ upload: refuse(1500) }).run(), { retry: true, message: /about 25 minutes/ });
+  await assert.rejects(setup({ upload: refuse(40) }).run(), { retry: true, message: /a few minutes/ });
+});
+
+test('waiting ends after six minutes', async () => {
   const t = setup({ status: () => job('queued') });
   await assert.rejects(t.run(), { retry: true, message: /longer than expected/ });
-  assert.ok(t.calls.length < 75, `${t.calls.length} requests`);
+  assert.ok(t.calls.length < 135, `${t.calls.length} requests`);
 });
 
 test('a second run is refused while one is active', async () => {

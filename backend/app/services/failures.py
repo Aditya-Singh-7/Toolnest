@@ -9,6 +9,7 @@ FAILURE_MESSAGES = {
     "signed_document": "The document is signed, and a change would break its signature",
     "not_smaller": "The file could not be made smaller. The original is already compact",
     "output_too_large": "The result is too large",
+    "too_many_results": "Too many results are stored for this file. Please upload it again",
     "processing_timeout": "Processing took too long",
     "processing_failed": "The file could not be processed",
     "input_missing": "The uploaded file is no longer available",

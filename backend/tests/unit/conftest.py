@@ -49,9 +49,9 @@ def make_app(make_settings, tmp_path):
         app.state.queue = Mock()
         app.state.database = Mock()
         app.state.redis = MagicMock()
-        # The rate limits count one request.
+        # The rate limits count one request, and one upload in progress.
         pipeline = app.state.redis.pipeline.return_value.__enter__.return_value
-        pipeline.execute.return_value = [1, True] * 2
+        pipeline.execute.return_value = [1] * 12
         return app
 
     return factory

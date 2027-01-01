@@ -41,10 +41,12 @@ def store_upload(
         storage_key=new_key(file_type.extension),
         access_token_hash=token_hash,
         created_at=now,
-        expires_at=now + timedelta(seconds=settings.file_retention_seconds),
+        # Short, because most uploads are used at once. The first job extends it.
+        expires_at=now
+        + timedelta(seconds=min(settings.unused_upload_seconds, settings.file_retention_seconds)),
     )
     # The record comes first: if we crash while saving, cleanup still knows what to delete.
-    check_room(session, settings, storage.provider, size)
+    check_room(session, settings, storage.provider, size, settings.upload_storage_percent)
     session.add(stored)
     session.commit()
     try:
@@ -55,4 +57,12 @@ def store_upload(
         stored.expires_at = utcnow() + timedelta(seconds=SETTLE_SECONDS)
         session.commit()
         raise
+    session.refresh(stored, with_for_update=True)
+    if stored.deletion_status != "active":
+        # Saving took so long that cleanup has already been here, and knew nothing of the object.
+        stored.deletion_status, stored.deleted_at = "active", None
+        stored.expires_at = utcnow()
+        session.commit()
+        raise StorageError("Saving took longer than the upload may be kept")
+    session.commit()
     return stored, token

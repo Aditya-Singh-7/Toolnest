@@ -4,13 +4,15 @@
 // The access token lives in a private field: never put it in a URL, storage, a log or an error message.
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // The backend's MAX_UPLOAD_BYTES.
-const WAIT_LIMIT_MS = 3 * 60_000;
+// Longer than the server needs to restart a job whose worker died, which takes up to 4 minutes 20 seconds.
+const WAIT_LIMIT_MS = 6 * 60_000;
+const SLOW_AFTER_MS = 60_000;
 const SLOW = 'The server is taking longer than expected. You can try again; your file will not be uploaded twice.';
 const DAMAGED = 'The server could not read this PDF. It may be damaged.';
 const UNREACHABLE = 'The processing server could not be reached.';
 const UNEXPECTED = 'The server gave an unexpected answer.';
 
-export type State = 'uploading' | 'queued' | 'processing' | 'downloading' | 'completed' | 'failed' | 'expired' | 'cancelled';
+export type State = 'uploading' | 'queued' | 'processing' | 'slow' | 'downloading' | 'completed' | 'failed' | 'expired' | 'cancelled';
 
 /** What each tool says in its own words. The keys are the tools' names in the API. */
 const TOOL_WORDS = {
@@ -164,13 +166,15 @@ export class PilotSession {
     return body.data;
   }
 
-  /** Server text is never shown: only the status decides the message. */
-  #refusal(status: number): PilotError {
+  /** Server text is never shown: only the status and the time to wait decide the message. */
+  #refusal({ status, headers }: Response): PilotError {
+    const wait = Number(headers.get('Retry-After'));
     if (this.#upload && (status === 401 || status === 404 || status === 410)) return expired();
     if (status === 413) return new PilotError('This PDF is larger than the server accepts.');
     if (status === 415) return new PilotError('The server did not recognise this file as a PDF.');
     if (status === 422 && !this.#upload) return new PilotError(DAMAGED);
     if (status === 422) return new PilotError('The server did not accept these settings.', true);
+    if (status === 429 && !this.#upload && wait > 120) return new PilotError(`You have uploaded a lot in a short time. Try again in about ${Math.ceil(wait / 60)} minutes.`, true);
     if (status === 429) return new PilotError(this.#upload
       ? 'There were too many requests, or this file still has unfinished jobs. Wait a minute, then try again.'
       : 'You have uploaded too many files in a short time. Wait a few minutes, then try again.', true);
@@ -183,7 +187,7 @@ export class PilotSession {
     // The real name is not needed on the server, so it is not sent.
     form.append('file', new Blob([this.#file], { type: 'application/pdf' }), 'document.pdf');
     const response = await this.#request('/files/upload', { method: 'POST', body: form }, 120_000, signal);
-    if (response.status !== 201) throw this.#refusal(response.status);
+    if (response.status !== 201) throw this.#refusal(response);
     const { file_id: id, access_token: token } = await this.#data(response);
     if (!isId(id) || typeof token !== 'string' || !token) throw new PilotError(UNEXPECTED, true);
     this.#upload = { id, token };
@@ -196,7 +200,7 @@ export class PilotSession {
       body: JSON.stringify({ file_id: this.#upload!.id, tool: this.#tool, parameters }),
     }, 15_000, signal);
     // 200 means that the same job already exists, so trying again never creates a second one.
-    if (response.status !== 202 && response.status !== 200) throw this.#refusal(response.status);
+    if (response.status !== 202 && response.status !== 200) throw this.#refusal(response);
     const { job_id: id } = await this.#data(response);
     if (!isId(id)) throw new PilotError(UNEXPECTED, true);
     return (this.#job = id);
@@ -204,14 +208,14 @@ export class PilotSession {
 
   async #finish(job: string, signal: AbortSignal, onState: (state: State) => void) {
     const start = this.#now();
-    let shown = 'queued';
+    let shown = 'queued', slow = false;
     for (let misses = 0; ;) {
       await this.#wait(this.#now() - start < 10_000 ? 1000 : 3000, signal);
       if (this.#now() - start > WAIT_LIMIT_MS) throw new PilotError(SLOW, true);
       let status: unknown, error: Json | null;
       try {
         const response = await this.#request(`/jobs/${job}`, {}, 15_000, signal);
-        if (response.status !== 200) throw this.#refusal(response.status);
+        if (response.status !== 200) throw this.#refusal(response);
         const data = await this.#data(response);
         status = data.status;
         error = data.error as Json | null;
@@ -223,19 +227,20 @@ export class PilotSession {
       }
       if (status === 'completed') return;
       if (status === 'failed') {
-        if (error?.code === 'expired' || error?.code === 'deleted' || error?.code === 'input_missing') throw expired();
+        if (error?.code === 'expired' || error?.code === 'deleted' || error?.code === 'input_missing' || error?.code === 'too_many_results') throw expired();
         const code = String(error?.code);
         const [message, retry] = Object.hasOwn(JOB_ERRORS, code) ? JOB_ERRORS[code] : ['The server could not process this PDF.', false];
         throw new PilotError(message, retry);
       }
       if (status !== 'queued' && status !== 'processing') throw new PilotError(UNEXPECTED, true);
       if (status !== shown) onState((shown = status) as State);
+      if (!slow && this.#now() - start > SLOW_AFTER_MS) { slow = true; onState('slow'); }
     }
   }
 
   async #download(job: string, signal: AbortSignal): Promise<Blob> {
     const response = await this.#request(`/jobs/${job}/download`, {}, 300_000, signal);
-    if (response.status !== 200) throw this.#refusal(response.status);
+    if (response.status !== 200) throw this.#refusal(response);
     const result = await response.blob().catch(() => { throw new PilotError('The download was interrupted.', true); });
     if ((await result.slice(0, 5).text()) !== '%PDF-') throw new PilotError(UNEXPECTED, true);
     return result;
@@ -261,6 +266,7 @@ export type PilotPage = {
 const WORDS: Partial<Record<State, string>> = {
   uploading: 'Uploading your PDF…',
   queued: 'Uploaded. Waiting to start…',
+  slow: 'Still working. This takes longer than usual. You can keep waiting or cancel.',
 };
 
 const element = (tag: string, className: string, text: string) => Object.assign(document.createElement(tag), { className, textContent: text });

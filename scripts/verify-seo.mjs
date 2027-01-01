@@ -54,6 +54,11 @@ for (const r of routes) {
     const order = ['How it works', 'Similar Tools', 'Good to know'].map((t) => main.indexOf('<h2>' + t + '</h2>'));
     if (order.some((x) => x < 0) || !(order[0] < order[1] && order[1] < order[2])) err(`${r}: section order must be How it works → Similar Tools → Good to know`);
     for (const t of ['Key features', 'Common uses', 'Privacy and processing', 'Frequently asked questions']) if (!main.includes('<h2>' + t + '</h2>')) err(`${r}: missing section "${t}"`);
+    // Exactly one label says where files are processed, and nothing else on the page contradicts it.
+    const modes = [...main.matchAll(/class="proc" data-mode="(browser|cloud)"/g)].map((m) => m[1]);
+    if (modes.length !== 1) err(`${r}: expected 1 processing label, found ${modes.length}`);
+    if (modes[0] === 'browser' && /uploaded to our server/i.test(main)) err(`${r}: labelled as browser processing but mentions an upload to our server`);
+    if (modes[0] === 'cloud' && /stays? on your device|not uploaded by this site|does not upload your files/i.test(main)) err(`${r}: labelled as cloud processing but says that files stay on the device`);
     if ((main.match(/class="car"/g) || []).length !== 1) err(`${r}: Similar Tools must be exactly one carousel`);
     if (/verified votes|RATING_DEMO/.test(h)) err(`${r}: fake rating text present`);
   }

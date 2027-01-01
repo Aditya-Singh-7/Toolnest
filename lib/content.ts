@@ -1,6 +1,7 @@
 // Single source of truth for every tool page's SEO content.
 // Rendered on the server (static HTML) by app/[slug]/page.tsx. public/toolnest.js only adds the interactive tool UI.
 // Everything here was written from the actual tool behavior in public/toolnest.js. Keep it accurate when a tool changes.
+import { byMode } from './processing';
 export type ToolContent = {
   h1: string;
   intro: string;
@@ -483,6 +484,7 @@ export const TIPS: Record<string, string[]> = {
   'xml-formatter': ['Validate tells you the line and column of the first problem it finds.', 'Minify removes spacing between tags to make the file smaller.', 'Formatting trims whitespace around text, so use it with care on whitespace-sensitive XML.'],
   'sql-formatter': ['Choose the dialect that matches your database for the best layout.', 'Formatting only changes layout: it never runs your query.', 'Minify removes comments and extra spaces, which is handy for embedding SQL in code.'],
 };
+export const CLOUD_TIPS = ['Your original file stays unchanged: you get a new PDF to download.', 'Your PDF is uploaded when you start, and the copy is deleted automatically.', 'Check the result before you share it.'];
 export const TIPC: Record<string, string[]> = {
   'pdf-tools': ['Your original file stays unchanged: you get a new PDF to download.', 'Files are processed in your browser, not uploaded by this site.', 'Check the result before you share it.'],
   'image-tools': ['Files are processed in your browser, not uploaded by this site.', 'Your original image stays untouched.', 'PNG keeps transparency, JPG suits photos, WebP is compact.'],
@@ -499,7 +501,7 @@ export const CATEGORY: Record<string, CategoryContent> = {
     h1: 'Free Online PDF Tools',
     metaTitle: 'Free Online PDF Tools – Merge, Split, Compress & More',
     metaDesc: 'Merge, split, compress, rotate and watermark PDFs online. Delete or extract pages, add page numbers, or turn images into a PDF. Free, with no sign-up.',
-    intro: 'Use ToolNest to merge, split, compress, rotate and manage PDF documents online. Choose the tool you need and complete your PDF task directly in your browser.',
+    intro: 'Use ToolNest to merge, split, compress, rotate and manage PDF documents online. Choose the tool you need and complete your PDF task ' + byMode('directly in your browser.', 'online. Each tool page shows whether files stay in your browser or are uploaded.'),
     tasks: ['Combine several PDFs into one, or reorder pages with Merge PDF.', 'Separate or pull out pages with Split PDF and Extract PDF Pages.', 'Remove pages you do not need with Delete PDF Pages.', 'Make a file smaller with Compress PDF, which shows the real before-and-after size.', 'Fix orientation with Rotate PDF, or number pages with Add Page Numbers.', 'Mark documents with a text watermark, or turn images into a PDF with JPG to PDF.'],
     closing: 'PDF tools create a new file and leave your original untouched. Each tool shows its limits on its own page, such as the 50 MB file size and the fact that password-protected PDFs cannot be opened.',
   },
@@ -542,8 +544,8 @@ export const CATEGORY: Record<string, CategoryContent> = {
 export const ALL_TOOLS_PAGE = {
   h1: 'All Tools',
   metaTitle: 'All Free Online Tools – PDF, Image, Text & Code',
-  metaDesc: 'Browse every ToolNest tool for PDFs, images, text, code and everyday calculations. Free, simple, and processed in your browser.',
-  intro: 'Browse every ToolNest tool for PDFs, images, text, code and everyday calculations. Free, simple and private: files are processed in your browser.',
+  metaDesc: 'Browse every ToolNest tool for PDFs, images, text, code and everyday calculations. Free, simple, and ' + byMode('processed in your browser.', 'mostly processed in your browser.'),
+  intro: 'Browse every ToolNest tool for PDFs, images, text, code and everyday calculations. ' + byMode('Free, simple and private: files are processed in your browser.', 'Free and simple. Most process files in your browser, and each tool page shows where its work happens.'),
 };
 
 export const POPULAR = ['merge-pdf', 'compress-pdf', 'image-compressor', 'image-converter', 'json-formatter', 'word-counter', 'jpg-to-pdf', 'image-resizer', 'password-generator', 'percentage-calculator', 'split-pdf', 'age-calculator'];

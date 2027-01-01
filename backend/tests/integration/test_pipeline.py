@@ -130,6 +130,7 @@ def test_simultaneous_requests_cannot_pass_the_queue_limit(pipeline):
 
 def test_simultaneous_uploads_cannot_pass_the_storage_cap(pipeline):
     pipeline.settings.max_stored_bytes = 3 * len(make_pdf())
+    pipeline.settings.upload_storage_percent = 100
     codes = at_once(lambda _: pipeline.upload().status_code)
     assert sorted(codes) == [201] * 3 + [503] * 5
 

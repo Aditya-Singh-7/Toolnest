@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 
 from app.core.logging import describe_exception
 from app.core.responses import ErrorDetail, error_response
-from app.storage.base import StorageError
+from app.storage.base import StorageError, StorageFullError
 
 logger = logging.getLogger(__name__)
 
@@ -84,11 +84,22 @@ def _storage_unavailable(_: Request, exc: Exception) -> JSONResponse:
     return error_response(503, "storage_unavailable", "File storage is temporarily unavailable")
 
 
+def _storage_full(_: Request, exc: Exception) -> JSONResponse:
+    logger.error("Storage full", extra={"fields": describe_exception(exc)})
+    return error_response(
+        503,
+        "storage_full",
+        "The service is storing too many files right now. Please try again in a few minutes",
+        headers={"Retry-After": "300"},
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Handle expected errors. Anything else is caught by ErrorBoundaryMiddleware."""
     app.add_exception_handler(AppError, _app_error)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
+    app.add_exception_handler(StorageFullError, _storage_full)
     app.add_exception_handler(StorageError, _storage_unavailable)
     for database_error in (
         sqlalchemy.exc.OperationalError,

@@ -1,6 +1,6 @@
 # Continuing ToolNest development on another computer
 
-As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only the public website.
+As of 2027-01-01. All work is on the branch `backend-phase-2`; `main` holds only the public website.
 
 ## Where things stand
 
@@ -15,9 +15,11 @@ As of 2026-12-30. All work is on the branch `backend-phase-2`; `main` holds only
   checks passed at `1574db5`, including the escape attempts inside the container.
 - **Done:** Vulnerability scans of all four images on every push to `backend-phase-2` and on pull requests. Weekly scheduled scans are not yet configured.
   A first review of the [known vulnerabilities](../deploy/README.md#known-vulnerabilities) is also done.
-- **Next:** answer the three decisions at the end of [STAGING_PLAN.md](STAGING_PLAN.md), and update Caddy and Pillow when fixed
-  versions are released.
-- **Pending:** real R2 together with PostgreSQL and Redis on Linux, a test under heavy load, and the website's privacy text.
+- **Done, on a laptop:** real R2 together with PostgreSQL, Redis and Linux workers in containers, load and failure tests, and website texts that say
+  where each tool processes files.
+- **Done, on a laptop:** protection against [abuse of storage](DEPLOYMENT_READINESS.md#abuse-of-storage), Caddy with a fixed Go, encrypted copies of the
+  backups, more monitoring, and a [step-by-step guide for staging](../deploy/STAGING_SETUP.md).
+- **Next:** answer the three decisions at the end of [STAGING_PLAN.md](STAGING_PLAN.md).
   [DEPLOYMENT_READINESS.md](DEPLOYMENT_READINESS.md) lists everything that is missing.
 
 ## Setting up
@@ -36,7 +38,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest tests/unit
 ```
 
-Expected on Windows: 16 pilot tests pass, and 529 unit tests pass with 2 skipped.
+Expected on Windows: 19 pilot tests pass, and 797 unit tests pass with 2 skipped.
 
 Git ignores local settings, so create them again where needed:
 
