@@ -8,8 +8,10 @@ Cloud Run lacks what that needs, so there the process runs in a Cloud Run sandbo
 environment or credentials, with a read-only file system and only its own folder to write to.
 """
 
+import contextlib
 import json
 import os
+import select
 import stat
 import subprocess
 import sys
@@ -105,6 +107,22 @@ def is_plain_file(path: Path) -> bool:
     return stat.S_ISREG(found.st_mode) and found.st_nlink == 1
 
 
+def _has_ended(process: subprocess.Popen[bytes], seconds: float) -> bool:
+    """Wait for the process, at most this long. Popen.wait notices the end up to 50 ms late."""
+    seconds = max(0.0, seconds)
+    try:
+        descriptor = os.pidfd_open(process.pid)
+    except (AttributeError, OSError):  # Not Linux, or not allowed.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(seconds)
+    else:
+        try:
+            select.select([descriptor], [], [], seconds)
+        finally:
+            os.close(descriptor)
+    return process.poll() is not None
+
+
 def run_tool(
     settings: Settings,
     tool: str,
@@ -144,7 +162,7 @@ def run_tool(
         if sys.platform == "win32"
         else {"start_new_session": True}
     )
-    message: bytes | None = json.dumps(request).encode()
+    message = json.dumps(request).encode()
     command = COMMAND
     if in_sandbox:
         (directory / REQUEST_NAME).write_bytes(message)
@@ -161,17 +179,14 @@ def run_tool(
         **group,
     ) as process:
         try:
-            while True:
-                left = deadline - time.monotonic()
-                if left <= 0:
+            # Much smaller than what a pipe takes at once, so this cannot block.
+            with contextlib.suppress(OSError), process.stdin as pipe:
+                pipe.write(message)
+            while not _has_ended(process, min(deadline - time.monotonic(), CANCEL_CHECK_SECONDS)):
+                if time.monotonic() >= deadline:
                     raise ToolError("processing_timeout")
-                try:
-                    process.communicate(message, timeout=min(left, CANCEL_CHECK_SECONDS))
-                    break
-                except subprocess.TimeoutExpired:
-                    message = None  # It may be passed only once.
-                    if cancelled():
-                        raise Cancelled from None
+                if cancelled():
+                    raise Cancelled
         except BaseException:
             # Leaving the block then waits until the process has ended.
             process.kill()

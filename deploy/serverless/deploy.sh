@@ -73,6 +73,13 @@ setup() {
     head -c 48 /dev/urandom | base64 | tr -d '\n' | tr '/+' '_-' | g secrets versions add "$NAME-health-token" --data-file=-
   fi
 
+  # Google would keep the address of every visitor for 30 days. The application writes its own log
+  # without addresses, and the privacy policy promises no more than that.
+  local hide="logName:\"run.googleapis.com%2Frequests\" AND resource.labels.service_name:\"$NAME-\""
+  if ! g logging sinks describe _Default --format='value(exclusions.name)' | grep -q "$NAME-requests"; then
+    g logging sinks update _Default --add-exclusion="name=$NAME-requests,filter=$hide"
+  fi
+
   local action=create
   g tasks queues describe "$NAME-jobs" --location "$REGION" > /dev/null 2>&1 && action=update
   # Failed jobs are counted in the database. These retries are for deliveries that did not get through,
@@ -131,8 +138,8 @@ release() {
   common+="|TASKS_QUEUE=projects/$PROJECT/locations/$REGION/queues/$NAME-jobs|WORKER_URL=$url"
   common+="|TASKS_SERVICE_ACCOUNT=$(account tasks)|SCHEDULER_SERVICE_ACCOUNT=$(account scheduler)"
   common+="|STORAGE_PROVIDER=r2|R2_ENDPOINT_URL=$R2_ENDPOINT_URL|R2_BUCKET=$R2_BUCKET"
-  # Cleanup runs every 10 minutes. Neon may have to wake up first.
-  common+="|CLEANUP_MAX_AGE_SECONDS=1800|DB_CONNECT_TIMEOUT_SECONDS=10|TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-1}"
+  # Cleanup runs every 15 minutes: more often would keep Neon awake, which costs. It may have to wake up first.
+  common+="|CLEANUP_MAX_AGE_SECONDS=2700|DB_CONNECT_TIMEOUT_SECONDS=10|TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-1}"
   # /tmp is memory on Cloud Run, and everything else is read-only for the service's account.
   common+="|WORK_DIR=/tmp/work|LOCAL_STORAGE_DIR=/tmp/none"
   local secrets="HEALTH_TOKEN=$NAME-health-token:latest,R2_ACCESS_KEY_ID=$NAME-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=$NAME-r2-secret-access-key:latest"
@@ -181,7 +188,7 @@ schedule() {
   local action url=; url=$(worker_url)
   action=create; g scheduler jobs describe "$NAME-cleanup" --location "$REGION" > /dev/null 2>&1 && action=update
   # Also finds jobs whose worker died, jobs that were never sent, and uploads that were abandoned.
-  g scheduler jobs $action http "$NAME-cleanup" --location "$REGION" --schedule "*/10 * * * *" --time-zone Etc/UTC \
+  g scheduler jobs $action http "$NAME-cleanup" --location "$REGION" --schedule "*/15 * * * *" --time-zone Etc/UTC \
     --uri "$url/internal/cleanup" --http-method POST --attempt-deadline 300s --max-retry-attempts 2 \
     --oidc-service-account-email "$(account scheduler)" --oidc-token-audience "$url"
   for entry in "create|15 2 * * *" "check|45 2 * * *"; do
@@ -220,6 +227,9 @@ verify() {
   expect "CORS keeps others out" "$code" 0
   code=$(g run services get-iam-policy "$NAME-worker" --region "$REGION" --format json | grep -cE 'allUsers|allAuthenticatedUsers' || true)
   expect "nobody but named accounts may call the worker" "$code" 0
+  code=$(g logging read "logName:\"run.googleapis.com%2Frequests\" AND resource.labels.service_name:\"$NAME-\"" \
+    --freshness 1h --limit 1 --format 'value(insertId)' | wc -l)
+  expect "no log with visitors' addresses" "$code" 0
   return $bad
 }
 

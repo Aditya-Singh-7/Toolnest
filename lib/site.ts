@@ -86,10 +86,10 @@ export const STATIC: Record<string, { title: string; body: string[] }> = {
     ], [
       `These advanced tools process your file on our servers: ${CLOUD_NAMES}.`,
       '- Upload: your file is uploaded when you start the tool, not when you choose the file. Its real name is not sent.',
-      '- Use: the file is used only to make your result. It is kept in private storage, which can be provided by Cloudflare R2.',
+      '- Use: the file is used only to make your result. It is kept in private storage. Our servers, database and storage can be run for us by Google Cloud, Neon and Cloudflare.',
       '- Deletion: after your download, the page asks our server to delete your file and the result. Otherwise your file expires at the latest 1 hour after the upload and a result 1 hour after it was made, at the latest 2 hours after the upload.',
-      '- Expired copies cannot be opened any more. They are normally deleted within minutes, which can take longer during a technical fault.',
-      '- Records: technical records without file contents are kept for about 7 days. To limit abuse, your internet address is kept in scrambled form for up to 2 hours.',
+      '- Expired copies cannot be opened any more. They are normally deleted within 30 minutes, which can take longer during a technical fault.',
+      '- Records: technical records without file contents are kept for about 7 days. To limit abuse, your internet address is kept in scrambled form for about 2 hours.',
       '- Not uploaded: files over 25 MB, and files you compress with the Scanned PDF method. Your browser can process them instead.',
     ]),
     '## What your browser downloads',

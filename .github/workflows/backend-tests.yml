@@ -236,6 +236,7 @@ jobs:
             python -m tests.serverless_stack > /tmp/serverless/stack.log 2>&1 &)
           NEXT_PUBLIC_API_BASE_URL=http://localhost:18000 NEXT_PUBLIC_API_TRANSFER=presigned \
             npx next dev -p 3100 > /tmp/serverless/site.log 2>&1 &
+          curl -sS -o /dev/null --fail --retry 60 --retry-delay 1 --retry-all-errors http://localhost:18000/api/v1/health
           node --test --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=junit --test-reporter-destination=${{ runner.temp }}/pilot-serverless.xml \
             scripts/test-pilot-browser.mjs

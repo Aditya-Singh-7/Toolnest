@@ -190,6 +190,13 @@ jobs:
               python3 -c 'import sys; t = sys.stdin.read().replace("%", "%25"); print("::error title=Start-up::" + t.replace("\r", "").replace("\n", "%0A"))'
           }
           trap why ERR
+          # Now and then something on GitHub's own machine has one of our ports for a while.
+          for _ in $(seq 30); do
+            used=$(sudo ss -Hltnp '( sport = :80 or sport = :443 )')
+            [ -z "$used" ] && break
+            echo "::notice title=Port in use::${used//$'\n'/%0A}"
+            sleep 2
+          done
           docker compose up -d 2>&1 | tee start.log
           python3 smoke_test.py ready
           docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > root.crt

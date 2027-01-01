@@ -9,12 +9,16 @@ code; this page describes Rotate PDF and lists what differs for [Compress PDF](#
 
 The pilot runs only if all of these are true:
 
-1. The site runs with `npm run dev`. A build made with `npm run build` never contains the pilot, whatever
-   the settings say.
+1. The site runs with `npm run dev`, or it was built with `BACKEND_IN_PRODUCTION=true`. Without that exact value,
+   `npm run build` leaves out all code for the backend, whatever the other settings say.
 2. The tool's own switch is exactly `true`: `NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT`,
    `NEXT_PUBLIC_COMPRESS_PDF_BACKEND_PILOT`, `NEXT_PUBLIC_EXTRACT_PDF_PAGES_BACKEND_PILOT` or
    `NEXT_PUBLIC_DELETE_PDF_PAGES_BACKEND_PILOT`.
-3. `NEXT_PUBLIC_API_BASE_URL` is a `localhost` or `127.0.0.1` address without a path.
+3. `NEXT_PUBLIC_API_BASE_URL` has no path. With `npm run dev` it is a `localhost` or `127.0.0.1` address, in a
+   published build a public `https` address.
+
+`NEXT_PUBLIC_API_TRANSFER=presigned` sends files straight to and from storage. It must match the API's
+`TRANSFER_MODE`. See [SERVERLESS_ARCHITECTURE.md](../SERVERLESS_ARCHITECTURE.md).
 
 If a value is not valid, the pilot stays off and the terminal running `npm run dev` says why. There is no
 switch on the page.
@@ -44,7 +48,7 @@ switch on the page.
    ```
 
 4. In the repository root, run `npm install` once, then `npm run dev`.
-5. Open http://localhost:3000/rotate-pdf/, or `/compress-pdf/`, `/extract-pdf-pages/` or `/delete-pdf-pages/`, and choose a PDF. The page shows "Private pilot" when it is on.
+5. Open http://localhost:3000/rotate-pdf/, or `/compress-pdf/`, `/extract-pdf-pages/` or `/delete-pdf-pages/`, and choose a PDF. The page says "Secure cloud processing" when it is on.
    Use `localhost`, not `127.0.0.1`: the API accepts only the exact origin in `CORS_ORIGINS`.
 
 Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`.
@@ -56,7 +60,7 @@ Never put a password, token or key in a variable that starts with `NEXT_PUBLIC_`
 | `lib/pilot-config.ts` | Checks the settings, with one switch for each tool |
 | `lib/processing.ts` | The texts about where files are processed. They follow the same switches |
 | `lib/pdf-pilot.ts` | Requests, polling, messages and the added buttons, for every tool |
-| `app/[slug]/pdf-pilot.tsx` | Loads the pilot on a tool's page, in development only |
+| `app/[slug]/pdf-pilot.tsx` | Loads the pilot on a tool's page |
 | `app/[slug]/page.tsx` | Decides whether to load it |
 | `public/toolnest.js` | Small additions that hand the chosen file to the pilot if it is loaded |
 | `scripts/test-pilot.mjs` | Automated tests without a browser |
