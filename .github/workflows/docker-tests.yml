@@ -266,7 +266,7 @@ jobs:
 
       # What it finds is information only, for now: new findings are marked, see scan_report.py. A scan
       # that does not work is a failure, because an empty report would look like good news. The scanner
-      # has no access to Docker. It gets copies of our two images, runs as the owner of those, and
+      # has no access to Docker. It gets copies of our three images, runs as the owner of those, and
       # downloads the others itself, by the digests in compose.yml.
       - name: Known vulnerabilities
         if: ${{ !cancelled() }}
@@ -274,11 +274,13 @@ jobs:
         run: |
           reports="$RUNNER_TEMP/grype"
           mkdir "$reports"
-          for name in backend caddy; do docker save "toolnest-$name:$IMAGE_TAG" -o "$RUNNER_TEMP/$name.tar"; done
+          # The backup job of the serverless version is not part of this setup, but it holds the database's password.
+          docker build -q -t "toolnest-backup:$IMAGE_TAG" serverless/backup
+          for name in backend caddy backup; do docker save "toolnest-$name:$IMAGE_TAG" -o "$RUNNER_TEMP/$name.tar"; done
           docker compose config --format json > "$RUNNER_TEMP/compose.json"
           images=()
-          for name in backend caddy postgres redis; do
-            if [ "$name" = backend ] || [ "$name" = caddy ]; then
+          for name in backend caddy backup postgres redis; do
+            if [ -f "$RUNNER_TEMP/$name.tar" ]; then
               image="toolnest-$name:$IMAGE_TAG" source="docker-archive:/images/$name.tar"
             else
               image=$(jq -er --arg name "$name" '.services[$name].image' "$RUNNER_TEMP/compose.json")
@@ -288,7 +290,8 @@ jobs:
             echo "== $image"
             # If one scan fails, the others still run. The check below then fails for want of a report.
             if ! docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
-              -v "$RUNNER_TEMP/backend.tar:/images/backend.tar:ro" -v "$RUNNER_TEMP/caddy.tar:/images/caddy.tar:ro" -v "$reports:/work" \
+              -v "$RUNNER_TEMP/backend.tar:/images/backend.tar:ro" -v "$RUNNER_TEMP/caddy.tar:/images/caddy.tar:ro" \
+              -v "$RUNNER_TEMP/backup.tar:/images/backup.tar:ro" -v "$reports:/work" \
               -e HOME=/work -e TMPDIR=/work -e GRYPE_DB_CACHE_DIR=/work/db -e GRYPE_CHECK_FOR_APP_UPDATE=false \
               anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
               "$source" --platform linux/amd64 -o table -o "json=/work/$name.json" | tee "$reports/$name.txt"
@@ -303,7 +306,7 @@ jobs:
           {
             echo "### Known vulnerabilities in the images"
             cat "$reports/summary.md"
-            for name in backend caddy postgres redis; do
+            for name in backend caddy backup postgres redis; do
               printf '\n<details><summary>Full report: %s</summary>\n\n```\n' "$name"
               cat "$reports/$name.txt"
               printf '```\n\n</details>\n'
