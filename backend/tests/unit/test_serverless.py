@@ -591,8 +591,8 @@ def test_incomplete_settings_are_refused(make_settings, changes, problem):
         make_settings(**SERVERLESS | changes)
 
 
-def test_the_worker_does_not_start_without_isolation(make_settings, monkeypatch):
-    settings = make_settings(**SERVERLESS, isolation="cloud_run_sandbox")
+def test_the_worker_does_not_start_without_isolation(make_settings, monkeypatch, tmp_path):
+    settings = make_settings(**SERVERLESS, isolation="cloud_run_sandbox", work_dir=tmp_path)
     with pytest.raises(ConfigurationError, match="no Cloud Run sandbox"):
         create_worker_app(settings)
     folders = []

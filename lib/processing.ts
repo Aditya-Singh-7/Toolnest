@@ -1,6 +1,6 @@
 // Where each tool processes files, and the words for it. This is the only place that decides which text is shown:
 // it asks the same switch that connects a tool to the backend, so the text cannot differ from what the tool does.
-// A published build has no backend tools yet, so there every tool says "in your browser".
+// A published build without BACKEND_IN_PRODUCTION=true has no backend tools, so there every tool says "in your browser".
 // The times below are the backend's defaults (UNUSED_UPLOAD_SECONDS, FILE_RETENTION_SECONDS, FILE_MAX_LIFETIME_SECONDS and
 // METADATA_RETENTION_SECONDS in backend/app/core/config.py). Change them together.
 import { cloudTools } from './pilot-config';

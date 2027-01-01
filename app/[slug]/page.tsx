@@ -5,7 +5,7 @@ import { TOOLS, CATS, STATIC, SITE, CONTACT_EMAIL, CAT_OF, catOf, abs } from '@/
 import { SEO } from '@/lib/seo';
 import { CATEGORY, ALL_TOOLS_PAGE, CONTENT } from '@/lib/content';
 import { toolHtml, categoryHtml, toolsHtml, nameOf } from '@/lib/html';
-import { hasPilot, pilotApi } from '@/lib/pilot-config';
+import { hasPilot, pilotApi, transferMode } from '@/lib/pilot-config';
 import { byMode, isCloud } from '@/lib/processing';
 
 export const dynamicParams = false;
@@ -117,13 +117,13 @@ export default async function Page({ params }: Props) {
       ld.push({ '@context': 'https://schema.org', '@type': 'WebApplication', name: label, url: abs(`/${slug}/`), description: i.desc, applicationCategory: 'UtilitiesApplication', operatingSystem: 'Any (web browser)', browserRequirements: 'Requires JavaScript', isAccessibleForFree: true });
     }
   }
-  // Private pilots, off by default. `next build` drops this branch, so published pages never contain it.
+  // The backend, off by default. Without BACKEND_IN_PRODUCTION=true, `next build` drops this branch.
   let pilot: ReactNode = null;
-  if (process.env.NODE_ENV === 'development' && hasPilot(slug)) {
+  if ((process.env.NODE_ENV === 'development' || process.env.BACKEND_IN_BUILD === 'yes') && hasPilot(slug)) {
     const api = pilotApi(slug, process.env);
     if (api) {
       const { default: PdfPilot } = await import('./pdf-pilot');
-      pilot = <PdfPilot api={api} tool={slug} />;
+      pilot = <PdfPilot api={api} tool={slug} transfer={transferMode(process.env)} />;
     }
   }
   return (

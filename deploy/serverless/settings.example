@@ -1,0 +1,35 @@
+# Copy to "settings" (ignored by Git) and fill in. No secrets belong here: see SERVERLESS_DEPLOYMENT.md.
+
+# --- Google Cloud ---
+PROJECT=your-project-id
+# Near your visitors. Everything in Google Cloud uses this one region; choose the same area for Neon and R2
+REGION=asia-south1
+# The start of every name, so that staging and production can share a project
+NAME=toolnest-staging
+# development is refused for a service on the internet
+ENVIRONMENT=production
+
+# --- Addresses ---
+# The website, exactly as browsers show it. Only it may use the API
+SITE_ORIGIN=https://staging.example.com
+
+# --- Cloudflare R2 ---
+R2_ENDPOINT_URL=https://ACCOUNT_ID.r2.cloudflarestorage.com
+R2_BUCKET=toolnest-staging
+# A second bucket with a key of its own. Backups must survive the loss of everything else
+BACKUP_BUCKET=toolnest-staging-backups
+# The public half of an age key. Keep the private half offline: nothing in the cloud can open a backup
+BACKUP_PUBLIC_KEY=age1...
+BACKUP_KEEP_DAYS=30
+
+# --- Limits: the most that can ever run at once, and so the most that can be charged per hour ---
+API_MAX_INSTANCES=3
+WORKER_MAX_INSTANCES=5
+# Sent to the worker at once, and started per second. Never more at once than WORKER_MAX_INSTANCES
+QUEUE_MAX_CONCURRENT=5
+QUEUE_MAX_PER_SECOND=5
+
+# --- Budget alert: an e-mail, not a limit. Google keeps charging after it ---
+# gcloud billing accounts list. Leave empty to create no alert
+BILLING_ACCOUNT=
+BUDGET=10USD

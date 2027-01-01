@@ -2,13 +2,14 @@
 // Run: npm run test:pilot
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cloudTools, hasPilot, pilotApi } from '../lib/pilot-config.ts';
+import { cloudTools, hasPilot, pilotApi, transferMode } from '../lib/pilot-config.ts';
 import { MAX_UPLOAD_BYTES, PilotSession } from '../lib/pdf-pilot.ts';
 
 const API = 'http://localhost:8000';
 const FILE_ID = '11111111-1111-4111-8111-111111111111';
 const JOB_ID = '22222222-2222-4222-8222-222222222222';
 const TOKEN = 'token-only-for-tests';
+const LINK = 'https://storage.example/result?signature=LINK-SECRET';
 const PDF = new Blob(['%PDF-1.7 rotated']);
 
 const ok = (status, data) => Response.json({ success: true, data }, { status });
@@ -16,7 +17,7 @@ const no = (status) => Response.json({ success: false, error: { code: 'x', messa
 const job = (status, code) => ok(200, { job_id: JOB_ID, status, progress: 0, error: code ? { code, message: 'SERVER-DETAIL' } : null });
 
 /** A session against a scripted server. Each step answers one or, as a list, several requests in turn. */
-function setup(steps = {}, size = 100, tool = 'rotate-pdf') {
+function setup(steps = {}, size = 100, tool = 'rotate-pdf', options = {}) {
   const script = {
     upload: () => ok(201, { file_id: FILE_ID, access_token: TOKEN }),
     create: () => ok(202, { job_id: JOB_ID }),
@@ -30,14 +31,14 @@ function setup(steps = {}, size = 100, tool = 'rotate-pdf') {
   let clock = 0;
   const fetch = async (url, init) => {
     const path = url.replace(`${API}/api/v1`, '');
-    const name = path === '/files/upload' ? 'upload' : path === '/jobs' ? 'create' : path.endsWith('/download') ? 'download' : init.method === 'DELETE' ? 'delete' : 'status';
+    const name = path === '/files/upload' ? 'upload' : path === '/files/uploads' ? 'begin' : path.endsWith('/download-link') ? 'link' : url === LINK ? 'get' : path === '/jobs' ? 'create' : path.endsWith('/download') ? 'download' : init.method === 'DELETE' ? 'delete' : 'status';
     calls.push({ name, url, init });
     const step = script[name];
     return (Array.isArray(step) ? (step.length > 1 ? step.shift() : step[0]) : step)(init);
   };
   const wait = async (ms) => { clock += ms; };
-  const session = new PilotSession(API, tool, new Blob([new Uint8Array(size)]), { fetch, wait, now: () => clock });
-  return { session, calls, states, names: () => calls.map((c) => c.name), run: (parameters = { angle: 90, pages: '1-3' }) => session.run(parameters, (s) => states.push(s)) };
+  const session = new PilotSession(API, tool, new Blob([new Uint8Array(size)]), { fetch, wait, now: () => clock, ...options });
+  return { session, calls, states, names: () => calls.map((c) => c.name), run: (parameters = { angle: 90, pages: '1-3' }) => session.run(parameters, (s, percent) => states.push(percent === undefined ? s : `${s} ${percent}`)) };
 }
 const offline = () => { throw new TypeError('network SERVER-DETAIL'); };
 
@@ -216,4 +217,54 @@ test('answers that are not what the API promises are refused', async () => {
     { upload: () => ok(201, { file_id: '../../x', access_token: TOKEN }) }, { upload: () => new Response('<html>', { status: 201 }) },
     { create: () => ok(202, { job_id: 'x/../y' }) }, { status: () => job('paused') }, { download: () => new Response('<html>') },
   ]) await assert.rejects(setup(steps).run(), { state: 'failed', message: /unexpected/ });
+});
+
+/** Straight to and from storage. `answers` are the statuses that storage gives to the uploads. */
+function direct(steps = {}, answers = [200], size = 100) {
+  const sent = [];
+  const put = async (url, headers, body, onSent) => {
+    sent.push({ url, headers, size: body.size });
+    for (const part of [0.5, 0.501, 1]) onSent(body.size * part);
+    return answers.length > 1 ? answers.shift() : answers[0];
+  };
+  const begin = () => ok(201, { file_id: FILE_ID, access_token: TOKEN, upload_url: 'https://storage.example/upload?signature=LINK-SECRET', upload_headers: { 'If-None-Match': '*' } });
+  const t = setup({ begin, link: () => ok(200, { url: LINK }), get: () => new Response(PDF), ...steps }, size, 'rotate-pdf', { transfer: 'presigned', put });
+  return { ...t, sent };
+}
+
+test('files can go straight to and from storage, with real progress', async () => {
+  const t = direct({}, [200], 1000);
+  assert.equal(await (await t.run()).text(), '%PDF-1.7 rotated');
+  assert.deepEqual(t.names(), ['begin', 'create', 'status', 'status', 'status', 'link', 'get', 'delete']);
+  assert.deepEqual(t.states, ['uploading', 'uploading 50', 'uploading 100', 'queued', 'processing', 'downloading']);
+  assert.deepEqual(JSON.parse(t.calls[0].init.body), { filename: 'document.pdf', content_type: 'application/pdf', size_bytes: 1000 });
+  assert.deepEqual(t.sent.map((s) => [s.headers, s.size]), [[{ 'If-None-Match': '*' }, 1000]]);
+});
+
+test('storage never gets the access token, and its links are never shown', async () => {
+  const t = direct();
+  await t.run();
+  assert.equal(new Headers(t.calls.find((c) => c.name === 'get').init.headers).get('X-Access-Token'), null);
+  for (const broken of [direct({}, [403]), direct({ get: offline }), direct({ get: () => new Response('no', { status: 403 }) })]) {
+    await assert.rejects(broken.run(), (error) => error.retry && /interrupted/.test(error.message) && !/LINK-SECRET|token/.test(error.message));
+  }
+});
+
+test('an interrupted upload starts again, and one that had arrived counts', async () => {
+  const t = direct({}, [0, 200]);
+  await assert.rejects(t.run(), { retry: true, message: /interrupted/ });
+  await t.run();
+  assert.equal(t.sent.length, 2);
+  await direct({}, [412]).run();
+});
+
+test('a published build uses the backend only with its own switch and a public https address', () => {
+  const on = { NODE_ENV: 'production', BACKEND_IN_PRODUCTION: 'true', NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: 'true', NEXT_PUBLIC_API_BASE_URL: 'https://api.example.com' };
+  const api = (change) => pilotApi('rotate-pdf', { ...on, ...change }, () => {});
+  assert.equal(api({}), 'https://api.example.com');
+  for (const value of [undefined, '', 'TRUE', '1', 'false']) assert.equal(api({ BACKEND_IN_PRODUCTION: value }), null);
+  for (const url of [undefined, 'http://api.example.com', 'http://localhost:8000', 'https://localhost', 'https://api.example.com/v1']) assert.equal(api({ NEXT_PUBLIC_API_BASE_URL: url }), null, String(url));
+  assert.equal(api({ NEXT_PUBLIC_ROTATE_PDF_BACKEND_PILOT: 'false' }), null);
+  assert.deepEqual(cloudTools(on), ['rotate-pdf']);
+  assert.deepEqual([transferMode({}), transferMode({ NEXT_PUBLIC_API_TRANSFER: 'presigned' })], ['direct', 'presigned']);
 });

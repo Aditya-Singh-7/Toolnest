@@ -12,6 +12,7 @@ import time
 import uvicorn
 
 from app.core import config
+from app.services import cleanup
 from app.worker import auth, cloud_tasks, runner
 
 
@@ -24,6 +25,9 @@ def main(name: str, port: str) -> None:
     settings = config.get_settings()
     if storage := os.environ.get("FAKE_S3_URL"):
         settings = settings.model_copy(update={"r2_endpoint_url": storage})
+    if os.environ.get("FORGET_LINKS"):
+        # Otherwise an upload stays until its link has expired, too long for browser tests.
+        cleanup.SETTLE_SECONDS = -settings.transfer_link_seconds
     if os.environ.get("STALL"):
         runner.run_tool = lambda *_, **__: time.sleep(600)
     if name == "worker":

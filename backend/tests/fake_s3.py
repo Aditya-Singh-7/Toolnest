@@ -16,8 +16,10 @@ BUCKET = "bucket"
 class FakeS3(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self) -> None:
-        super().__init__(("127.0.0.1", 0), _Handler)
+    def __init__(self, address: str = "127.0.0.1", port: int = 0, origin: str = "") -> None:
+        super().__init__((address, port), _Handler)
+        # The website that browsers may use it from, like the CORS rules of a bucket.
+        self.origin = origin
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         # Answers for the next requests: an (HTTP status, code) pair, "cut" to stop in the middle
@@ -45,6 +47,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         if status == 206:
             self.send_header("Content-Range", self._range)
+        if self.server.origin and self.headers.get("Origin") == self.server.origin:
+            self.send_header("Access-Control-Allow-Origin", self.server.origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, PUT")
+            self.send_header("Access-Control-Allow-Headers", "content-type, if-none-match")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body[: len(body) // 2] if cut else body)
@@ -57,6 +63,11 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
     def _handle(self) -> None:
+        if self.command == "OPTIONS":
+            return self._answer(204)
+        if self.path == "/count":
+            # For the browser tests, which must see that nothing is left.
+            return self._answer(200, str(len(self.server.objects)).encode(), "text/plain")
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.requests.append((self.command, self.path, dict(self.headers)))
         trouble = self.server.trouble.pop(0) if self.server.trouble else None
@@ -94,12 +105,12 @@ class _Handler(BaseHTTPRequestHandler):
             return self._answer(206, part, kind)
         return self._answer(200, body, kind, cut=trouble == "cut")
 
-    do_GET = do_HEAD = do_PUT = do_DELETE = _handle
+    do_GET = do_HEAD = do_PUT = do_DELETE = do_OPTIONS = _handle
 
 
 @contextmanager
-def run_fake_s3():
-    with FakeS3() as server:
+def run_fake_s3(**options):
+    with FakeS3(**options) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         try:

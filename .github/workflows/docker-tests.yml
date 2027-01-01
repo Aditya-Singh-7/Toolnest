@@ -185,7 +185,8 @@ jobs:
           # On failure, say why where it can be read without signing in. All secrets here are made up.
           why() {
             { tail -n 15 start.log; docker compose ps --all --format '{{.Service}} {{.State}} {{.Status}}'
-              docker compose logs --no-color --tail 8; } 2>&1 | cut -c1-300 | tail -n 60 |
+              docker compose logs --no-color --tail 8
+              echo "Ports 80 and 443 are used by:"; sudo ss -Htnap '( sport = :80 or sport = :443 )'; } 2>&1 | cut -c1-300 | tail -n 60 |
               python3 -c 'import sys; t = sys.stdin.read().replace("%", "%25"); print("::error title=Start-up::" + t.replace("\r", "").replace("\n", "%0A"))'
           }
           trap why ERR

@@ -4,6 +4,7 @@ Delivers every task to a local worker with a signed token, as Cloud Tasks does.
 """
 
 import base64
+import itertools
 import json
 import threading
 import time
@@ -23,6 +24,7 @@ class FakeGoogle:
     def __init__(self, worker: str, max_dispatches: int) -> None:
         # Where tasks really go. They are addressed to the worker's public name.
         self.worker = worker
+        self.workers = itertools.repeat(worker)
         # Each delivery: the job, when its task was created, when it was sent, and the answer.
         self.deliveries: list[dict] = []
         # How often each task is delivered. Cloud Tasks promises at least once, not exactly once.
@@ -66,7 +68,7 @@ class FakeGoogle:
             try:
                 status = self._http.request(
                     request["httpMethod"],
-                    self.worker + path,
+                    next(self.workers) + path,
                     body=body,
                     headers=request["headers"] | {"Authorization": f"Bearer {token}"},
                     timeout=300,

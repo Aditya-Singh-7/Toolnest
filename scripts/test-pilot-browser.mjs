@@ -3,7 +3,8 @@
 // Run: npm run test:pilot:browser. Needs Node 22.18 or newer, Chrome, and these settings:
 //   PILOT_WEB      site started with `npm run dev` and every pilot on
 //   PILOT_API      the API, started with RATE_LIMIT_UPLOADS_PER_MINUTE=60: this makes more than 10 uploads a minute
-//   PILOT_STORAGE  the API's LOCAL_STORAGE_DIR. It must be empty: the test checks that it ends up empty
+//   PILOT_TRANSFER presigned, if files go straight to and from storage: see backend/tests/serverless_stack.py
+//   PILOT_STORAGE  the API's LOCAL_STORAGE_DIR, or the address of the stand-in for R2. It must be empty: the test checks that it ends up empty
 //   PILOT_LOGS     directory with the *.log files of the API, worker and cleanup
 //   PILOT_OUT      site made by `npm run build`, which must work without the pilot
 //   CHROME_PATH    optional
@@ -20,6 +21,9 @@ const WEB = setting('PILOT_WEB');
 const API = setting('PILOT_API');
 const STORAGE = setting('PILOT_STORAGE');
 const LOGS = setting('PILOT_LOGS');
+const PRESIGNED = process.env.PILOT_TRANSFER === 'presigned';
+const UPLOAD = PRESIGNED ? 'POST /files/uploads' : 'POST /files/upload';
+const DOWNLOAD = PRESIGNED ? 'GET /jobs/ID/download-link' : 'GET /jobs/ID/download';
 const OUT = setting('PILOT_OUT');
 const CHROME = process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 
@@ -31,7 +35,7 @@ async function until(what, check, seconds = 30) {
   }
   assert.fail(`Timed out: ${what}. Last: ${last}`);
 }
-const storedFiles = async () => (await readdir(STORAGE, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile()).length;
+const storedFiles = async () => (STORAGE.startsWith('http') ? Number(await (await fetch(`${STORAGE}/count`)).text()) : (await readdir(STORAGE, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile()).length);
 
 /** A PDF with four pages of different widths, so that their order can be checked. A comment can make it larger. */
 function makePdf(padding = 0, widths = [300, 301, 302, 303]) {
@@ -178,7 +182,7 @@ after(async () => {
 
 test('upload, job, processing, download and cleanup', async () => {
   await open(WEB, 'private-name.pdf');
-  assert.match(await run(`document.querySelector('#tool').innerText`), /Private pilot/);
+  assert.match(await run(`document.querySelector('#tool').innerText`), /uploaded to our server/);
   assert.deepEqual(calls(), [], 'choosing a file must not upload it');
 
   await run(`(() => { window.states = []; const out = document.querySelector('#out'); new MutationObserver(() => { const s = out.dataset.state; if (states.at(-1) !== s) states.push(s); }).observe(out, { attributes: true }); })()`);
@@ -194,7 +198,7 @@ test('upload, job, processing, download and cleanup', async () => {
   const states = (await run('states')).filter((state) => state !== 'processing'); // Can be too short to see.
   assert.deepEqual(states, ['uploading', 'queued', 'downloading', 'completed']);
   await until('the server copies are deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
-  assert.deepEqual(changes(), ['POST /files/upload', 'POST /jobs', 'GET /jobs/ID/download', 'DELETE /jobs/ID']);
+  assert.deepEqual(changes(), [UPLOAD, 'POST /jobs', DOWNLOAD, 'DELETE /jobs/ID']);
 
   await run(`document.querySelector('#out a[download]').click()`);
   const saved = await until('the file is saved', () => readFile(path.join(dir, 'saved', 'rotated.pdf')).then((file) => file.length && file));
@@ -214,6 +218,15 @@ test('cancelling deletes the job and its files', async () => {
   await until('the job is deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
   await page('Fetch.disable');
   await until('cleanup removes its files', async () => (await storedFiles()) === 0);
+});
+
+test('files go straight to and from storage', { skip: !PRESIGNED }, async () => {
+  await open(WEB, 'private-name.pdf');
+  await press('Rotate PDF');
+  await waitFor('completed');
+  const direct = requests.filter((r) => r.url.startsWith(STORAGE) && r.verb !== 'OPTIONS').map((r) => r.verb);
+  assert.deepEqual(direct, ['PUT', 'GET']);
+  await until('cleanup removes the upload and the result', async () => (await storedFiles()) === 0);
 });
 
 test('a file the server refuses can still be rotated in the browser', async () => {
@@ -244,7 +257,7 @@ test('an expired copy is reported, and trying again uploads the file again', asy
   await press('Rotate PDF');
   await waitFor('completed');
   assert.equal(await finished(), '300:90 301:90 302:90 303:90');
-  assert.equal(calls().filter((call) => call === 'POST /files/upload').length, 2);
+  assert.equal(calls().filter((call) => call === UPLOAD).length, 2);
   await until('cleanup removes its files', async () => (await storedFiles()) === 0);
 });
 
@@ -275,7 +288,7 @@ test('a file over 25 MiB is not uploaded but can be rotated in the browser', asy
 
 test('compress: upload, job, processing, download and cleanup', async () => {
   await open(WEB, 'photo.pdf', 'compress-pdf');
-  assert.match(await run(`document.querySelector('#tool').innerText`), /Private pilot/);
+  assert.match(await run(`document.querySelector('#tool').innerText`), /uploaded to our server/);
   assert.deepEqual(calls(), [], 'choosing a file must not upload it');
   await run(`document.querySelector('#ql').selectedIndex = 1`);
   await run(`(() => { const go = document.querySelector('#go'); go.click(); go.click(); })()`);
@@ -285,7 +298,7 @@ test('compress: upload, job, processing, download and cleanup', async () => {
   const size = await run(`fetch(document.querySelector('#out a[download]').href).then((r) => r.blob()).then((b) => b.size)`);
   assert.ok(size < (await readFile(path.join(dir, 'photo.pdf'))).length / 2, `${size} bytes`);
   await until('the server copies are deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
-  assert.deepEqual(changes(), ['POST /files/upload', 'POST /jobs', 'GET /jobs/ID/download', 'DELETE /jobs/ID']);
+  assert.deepEqual(changes(), [UPLOAD, 'POST /jobs', DOWNLOAD, 'DELETE /jobs/ID']);
   await until('cleanup removes the upload and the result', async () => (await storedFiles()) === 0);
 });
 
@@ -318,7 +331,7 @@ for (const [tool, label, name, pages, result] of [
 ]) {
   test(`${tool}: upload, job, processing, download and cleanup`, async () => {
     await open(WEB, 'private-name.pdf', tool);
-    assert.match(await run(`document.querySelector('#tool').innerText`), /Private pilot/);
+    assert.match(await run(`document.querySelector('#tool').innerText`), /uploaded to our server/);
     assert.deepEqual(calls(), [], 'choosing a file must not upload it');
     await choose('#rg', pages);
     await press(label);
@@ -329,7 +342,7 @@ for (const [tool, label, name, pages, result] of [
     assert.match(await message(), new RegExp(`Done: ${result.split(' ').length} pages`));
     assert.equal(await run(`document.querySelector('#out a[download]').download`), `${name}.pdf`);
     await until('the server copies are deleted', () => calls().at(-1) === 'DELETE /jobs/ID', 5);
-    assert.deepEqual(changes(), ['POST /files/upload', 'POST /jobs', 'GET /jobs/ID/download', 'DELETE /jobs/ID']);
+    assert.deepEqual(changes(), [UPLOAD, 'POST /jobs', DOWNLOAD, 'DELETE /jobs/ID']);
     await until('cleanup removes the upload and the result', async () => (await storedFiles()) === 0);
   });
 
@@ -386,14 +399,14 @@ test('the published site rotates in the browser and never contains the pilot', a
   assert.ok(files.length > 50, 'the published site is there');
   for (const { parentPath, name } of files) {
     // Not assert.doesNotMatch, which would print the whole file.
-    assert.ok(!/X-Access-Token|files\/upload|Private pilot/.test(await readFile(path.join(parentPath, name), 'utf8')), `${name} contains the pilot`);
+    assert.ok(!/X-Access-Token|files\/upload|this file is uploaded to our server/.test(await readFile(path.join(parentPath, name), 'utf8')), `${name} contains the pilot`);
   }
 });
 
 test('access tokens and file names do not leak', async () => {
-  assert.equal(tokens.size, 12, 'one token for each uploaded file');
+  assert.equal(tokens.size, PRESIGNED ? 13 : 12, 'one token for each uploaded file');
   const logs = (await readdir(LOGS)).filter((name) => name.endsWith('.log'));
-  assert.ok(logs.length >= 3, 'logs of the API, worker and cleanup');
+  assert.ok(logs.length >= (PRESIGNED ? 2 : 3), 'logs of every process');
   const text = (await Promise.all(logs.map((name) => readFile(path.join(LOGS, name), 'utf8')))).join('\n') + consoleLines.join('\n') + urls.join('\n');
   // Reported without the value, so that a failure does not print the token.
   for (const token of tokens) assert.ok(!text.includes(token), 'a token is in a log or URL');

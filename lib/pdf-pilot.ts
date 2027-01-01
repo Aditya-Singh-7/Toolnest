@@ -1,7 +1,8 @@
-// PDF tools through the backend. Used only by the private pilots; each page's own browser code is untouched.
+// PDF tools through the backend, where pilot-config.ts allows it. Each page's own browser code is untouched.
 // Everything here is shared: a new tool needs an entry in TOOL_WORDS, a flag in pilot-config.ts and a hand-over in
 // public/toolnest.js.
-// The access token lives in a private field: never put it in a URL, storage, a log or an error message.
+// The access token lives in a private field: never put it in a URL, storage, a log or an error message. The same goes for
+// the links to storage: whoever has one can use it.
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // The backend's MAX_UPLOAD_BYTES.
 // Longer than the server needs to restart a job whose worker died, which takes up to 4 minutes 20 seconds.
@@ -17,25 +18,25 @@ export type State = 'uploading' | 'queued' | 'processing' | 'slow' | 'downloadin
 /** What each tool says in its own words. The keys are the tools' names in the API. */
 const TOOL_WORDS = {
   'rotate-pdf': {
-    note: 'Private pilot: when you click Rotate PDF, this file is uploaded to the local test server.',
+    note: 'When you click Rotate PDF, this file is uploaded to our server.',
     processing: 'Rotating pages…',
     downloading: 'Getting the rotated PDF…',
     browser: 'Rotate in my browser instead',
   },
   'compress-pdf': {
-    note: 'Private pilot: when you click Compress PDF, this file is uploaded to the local test server. The Scanned PDF method always runs in your browser.',
+    note: 'When you click Compress PDF, this file is uploaded to our server. The Scanned PDF method always runs in your browser.',
     processing: 'Compressing…',
     downloading: 'Getting the compressed PDF…',
     browser: 'Compress in my browser instead',
   },
   'extract-pdf-pages': {
-    note: 'Private pilot: when you click Extract pages, this file is uploaded to the local test server.',
+    note: 'When you click Extract pages, this file is uploaded to our server.',
     processing: 'Extracting pages…',
     downloading: 'Getting the new PDF…',
     browser: 'Extract in my browser instead',
   },
   'delete-pdf-pages': {
-    note: 'Private pilot: when you click Delete pages, this file is uploaded to the local test server.',
+    note: 'When you click Delete pages, this file is uploaded to our server.',
     processing: 'Deleting pages…',
     downloading: 'Getting the new PDF…',
     browser: 'Delete in my browser instead',
@@ -71,12 +72,27 @@ const JOB_ERRORS: Record<string, [message: string, retry: boolean]> = {
   worker_lost: ['The processing was interrupted.', true],
 };
 
-type Options = { fetch?: typeof fetch; wait?: (ms: number, signal: AbortSignal) => Promise<void>; now?: () => number };
+/** How files travel: through the API, or straight to and from storage with links from the API. */
+export type Transfer = 'direct' | 'presigned';
+type Put = (url: string, headers: Record<string, string>, body: Blob, onSent: (bytes: number) => void, signal: AbortSignal) => Promise<number>;
+type Options = { transfer?: Transfer; put?: Put; fetch?: typeof fetch; wait?: (ms: number, signal: AbortSignal) => Promise<void>; now?: () => number };
 type Json = Record<string, unknown>;
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   const timer = setTimeout(resolve, ms);
   signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+});
+/** Send a file and report how much has left. fetch() cannot do that. Resolves with the status, or 0 without an answer. */
+const putFile: Put = (url, headers, body, onSent, signal) => new Promise((resolve) => {
+  const request = new XMLHttpRequest();
+  const stop = () => request.abort();
+  request.open('PUT', url);
+  request.timeout = 290_000;
+  for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
+  request.upload.onprogress = (event) => onSent(event.loaded);
+  request.onloadend = () => { signal.removeEventListener('abort', stop); resolve(request.status); };
+  signal.addEventListener('abort', stop, { once: true });
+  request.send(body);
 });
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
 
@@ -88,6 +104,8 @@ export class PilotSession {
   #fetch: typeof fetch;
   #wait: NonNullable<Options['wait']>;
   #now: () => number;
+  #transfer: Transfer;
+  #put: Put;
   #upload: { id: string; token: string } | null = null;
   #job: string | null = null;
   #abort: AbortController | null = null;
@@ -99,19 +117,22 @@ export class PilotSession {
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#wait = options.wait ?? sleep;
     this.#now = options.now ?? Date.now;
+    this.#transfer = options.transfer ?? 'direct';
+    this.#put = options.put ?? putFile;
   }
 
   get running(): boolean { return this.#abort !== null; }
 
   /** Upload, process and download. A repeated call reuses an upload that is still on the server. */
-  async run(parameters: Json, onState: (state: State) => void): Promise<Blob> {
+  async run(parameters: Json, onState: (state: State, percent?: number) => void): Promise<Blob> {
     if (this.#abort) throw new PilotError('This file is already being processed.');
     if (this.#file.size > MAX_UPLOAD_BYTES) throw new PilotError('This PDF is larger than the 25 MB the server accepts.');
     const abort = (this.#abort = new AbortController());
     try {
       if (!this.#upload) {
         onState('uploading');
-        await this.#send(abort.signal);
+        if (this.#transfer === 'presigned') await this.#sendToStorage(abort.signal, (percent) => onState('uploading', percent));
+        else await this.#send(abort.signal);
       }
       onState('queued');
       const job = await this.#create(parameters, abort.signal);
@@ -193,6 +214,28 @@ export class PilotSession {
     this.#upload = { id, token };
   }
 
+  async #sendToStorage(signal: AbortSignal, onPercent: (percent: number) => void) {
+    const body = new Blob([this.#file], { type: 'application/pdf' });
+    const response = await this.#request('/files/uploads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // The real name is not needed on the server, so it is not sent.
+      body: JSON.stringify({ filename: 'document.pdf', content_type: 'application/pdf', size_bytes: body.size }),
+    }, 15_000, signal);
+    if (response.status !== 201) throw this.#refusal(response);
+    const { file_id: id, access_token: token, upload_url: url, upload_headers: headers } = await this.#data(response);
+    if (!isId(id) || typeof token !== 'string' || !token || typeof url !== 'string' || !headers) throw new PilotError(UNEXPECTED, true);
+    let shown = -1;
+    const status = await this.#put(url, headers as Record<string, string>, body, (bytes) => {
+      const percent = Math.min(100, Math.floor((bytes / body.size) * 100));
+      if (percent > shown) onPercent((shown = percent));
+    }, signal);
+    signal.throwIfAborted();
+    // 412: the file is already there, because only the answer to an earlier attempt was lost.
+    if (status !== 200 && status !== 412) throw new PilotError('The upload was interrupted.', true);
+    this.#upload = { id, token };
+  }
+
   async #create(parameters: Json, signal: AbortSignal): Promise<string> {
     const response = await this.#request('/jobs', {
       method: 'POST',
@@ -210,7 +253,9 @@ export class PilotSession {
     const start = this.#now();
     let shown = 'queued', slow = false;
     for (let misses = 0; ;) {
-      await this.#wait(this.#now() - start < 10_000 ? 1000 : 3000, signal);
+      // Most jobs take about a second, so ask often at first.
+      const passed = this.#now() - start;
+      await this.#wait(passed < 3000 ? 400 : passed < 10_000 ? 1000 : 3000, signal);
       if (this.#now() - start > WAIT_LIMIT_MS) throw new PilotError(SLOW, true);
       let status: unknown, error: Json | null;
       try {
@@ -239,8 +284,23 @@ export class PilotSession {
   }
 
   async #download(job: string, signal: AbortSignal): Promise<Blob> {
-    const response = await this.#request(`/jobs/${job}/download`, {}, 300_000, signal);
-    if (response.status !== 200) throw this.#refusal(response);
+    let response: Response;
+    if (this.#transfer === 'presigned') {
+      const answer = await this.#request(`/jobs/${job}/download-link`, {}, 15_000, signal);
+      if (answer.status !== 200) throw this.#refusal(answer);
+      const { url } = await this.#data(answer);
+      if (typeof url !== 'string') throw new PilotError(UNEXPECTED, true);
+      try {
+        // Without the access token: storage does not need it.
+        response = await this.#fetch(url, { credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]) });
+      } catch {
+        throw new PilotError('The download was interrupted.', true);
+      }
+      if (response.status !== 200) throw new PilotError('The download was interrupted.', true);
+    } else {
+      response = await this.#request(`/jobs/${job}/download`, {}, 300_000, signal);
+      if (response.status !== 200) throw this.#refusal(response);
+    }
     const result = await response.blob().catch(() => { throw new PilotError('The download was interrupted.', true); });
     if ((await result.slice(0, 5).text()) !== '%PDF-') throw new PilotError(UNEXPECTED, true);
     return result;
@@ -272,8 +332,8 @@ const WORDS: Partial<Record<State, string>> = {
 const element = (tag: string, className: string, text: string) => Object.assign(document.createElement(tag), { className, textContent: text });
 
 /** Make the page's main button use the backend for this file. Returns a function that ends the session. */
-export function attach(api: string, tool: PilotTool, page: PilotPage): () => void {
-  const session = new PilotSession(api, tool, page.file);
+export function attach(api: string, tool: PilotTool, page: PilotPage, transfer: Transfer = 'direct'): () => void {
+  const session = new PilotSession(api, tool, page.file, { transfer });
   const { note, browser: browserLabel, ...toolWords } = TOOL_WORDS[tool];
   const words: Partial<Record<State, string>> = { ...WORDS, ...toolWords };
   const { button, out } = page;
@@ -315,7 +375,7 @@ export function attach(api: string, tool: PilotTool, page: PilotPage): () => voi
     try { parameters = page.parameters(); } catch (error) { show('failed', 'er', (error as Error).message); return; }
     setBusy(true);
     try {
-      const result = await session.run(parameters, (state) => show(state, 'note', words[state] ?? ''));
+      const result = await session.run(parameters, (state, percent) => show(state, 'note', `${words[state] ?? ''}${percent === undefined ? '' : ` ${percent}%`}`));
       out.innerHTML = await page.finish(result);
       out.dataset.state = 'completed';
     } catch (error) {

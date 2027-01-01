@@ -215,10 +215,35 @@ jobs:
           test "$(psql -Atc "select count(*) from jobs where status = 'completed'")" -ge 1
           test "$(psql -Atc "select count(*) from files where deletion_status <> 'deleted'")" -eq 0
 
+      # The same pages against the serverless version: files go straight to and from storage, Cloud Tasks
+      # calls a private worker, and there is no Redis. Google and R2 are stand-ins.
+      - name: Process PDFs in Chrome, serverless
+        if: ${{ !cancelled() }}
+        env:
+          PILOT_TRANSFER: presigned
+          PILOT_WEB: http://localhost:3100
+          PILOT_API: http://localhost:18000
+          PILOT_STORAGE: http://localhost:19000
+          PILOT_LOGS: /tmp/serverless/logs
+          PILOT_OUT: ${{ github.workspace }}/out
+        run: |
+          mkdir -p /tmp/serverless
+          pkill -f "next dev" || true
+          PGPASSWORD=toolnest_test psql -q -h 127.0.0.1 -U toolnest_test -d toolnest_test -c "create database serverless"
+          (cd backend && env -u REDIS_URL -u STORAGE_PROVIDER -u LOCAL_STORAGE_DIR -u WORK_DIR \
+            STACK_DIR=/tmp/serverless FORGET_LINKS=1 CORS_ORIGINS=http://localhost:3100 \
+            DATABASE_URL=postgresql+psycopg://toolnest_test:toolnest_test@127.0.0.1:5432/serverless \
+            python -m tests.serverless_stack > /tmp/serverless/stack.log 2>&1 &)
+          NEXT_PUBLIC_API_BASE_URL=http://localhost:18000 NEXT_PUBLIC_API_TRANSFER=presigned \
+            npx next dev -p 3100 > /tmp/serverless/site.log 2>&1 &
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=${{ runner.temp }}/pilot-serverless.xml \
+            scripts/test-pilot-browser.mjs
+
       - name: Show logs
         if: failure()
-        run: tail -n 60 /tmp/pilot/logs/*.log
+        run: tail -n 60 /tmp/pilot/logs/*.log /tmp/serverless/*.log /tmp/serverless/logs/*.log
 
       - name: Test summary
         if: ${{ !cancelled() }}
-        run: python .github/scripts/test_summary.py "${{ runner.temp }}/pilot-chrome.xml" >> "$GITHUB_STEP_SUMMARY"
+        run: python .github/scripts/test_summary.py "${{ runner.temp }}/pilot-chrome.xml" "${{ runner.temp }}/pilot-serverless.xml" >> "$GITHUB_STEP_SUMMARY"

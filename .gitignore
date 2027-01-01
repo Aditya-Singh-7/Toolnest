@@ -19,3 +19,6 @@ pnpm-debug.log*
 # OS files
 .DS_Store
 Thumbs.db
+# The settings of the serverless deployment: no secrets, but private
+deploy/serverless/settings*
+!deploy/serverless/settings.example
