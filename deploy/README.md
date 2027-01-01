@@ -358,6 +358,26 @@ test, not on attack attempts.
 - **Exposure:** none of these packages faces the internet directly. PDF jobs run isolated, without network access.
 - **Public launch:** none of the 10 blocks it by this evidence. The Go issues in Caddy did and are fixed by our own build. `CVE-2026-95619` still has to be looked at in the security review.
 
+### Perl entries of 2027-01-01
+
+The [scan of `55f3efa`](https://github.com/Aditya-Singh-7/Toolnest/actions/runs/53111865602) marked 14 more entries as new, all with severity "unknown". They are 14 issues in Debian's `perl-base` 5.40.1-6+deb13u1, published on
+2026-12-31. **Status: not applicable**, because the affected Perl modules are not in the image.
+
+| Perl module | Issues | Concerns | Fixed in the module's version |
+| --- | --- | --- | --- |
+| JSON::PP | `CVE-2026-118860`, `-118861`, `-118862`, `-118863`, `-118864`, `-160812`, `-160813` | Reading and writing JSON | 4.19 |
+| libnet (`Net::*`) | `CVE-2026-93469` | Replies of mail, FTP and news servers | 3.16 |
+| | `CVE-2026-140091` | FTP in active mode | 3.18 |
+| | `CVE-2026-160808`, `-160809`, `-160810`, `-161207` | FTP, news and mail connections, and a user's settings file | 3.19 |
+| Time::Local | `CVE-2026-162488` | Converting dates | 1.37 |
+
+- **Why they are reported:** Debian tracks Perl as one source package, so the scanner reports every Perl issue for `perl-base`, also for modules that `perl-base` leaves out. It comes with the Python image; Debian's own tools need it.
+- **Evidence:** the file list of the pinned Python image (5,574 files) and that of `perl-base` contain none of these modules. Our `Dockerfile` adds only Python packages and our own code. The application never starts Perl.
+- **Limits:** the base image was examined, not the finished one. The 14 were found by repeating the scan with the same scanner and pinned images; their number and severity match the warning of the run.
+- **No update:** Debian has no fixed `perl-base`, not even in unstable. Adding the modules would only add unused code, and removing `perl-base` could break Debian's tools. Update the Python image when one with the fixes exists.
+- **Still reported:** the 14 remain in every full report. Only the mark "new" goes. Review them again if an image ever contains one of these modules.
+- **Still unresolved:** `CVE-2026-95619` needs the security review. `CVE-2026-147836` and `CVE-2026-147837`, also in Perl, still had no public details on 2027-01-01, so they are not part of this assessment.
+
 ### Caddy with the fixed Go
 
 No official image has it yet, but the official **builder** image has Go 1.27.5. `caddy/Dockerfile` uses it to build the same version again, without added modules, onto the official image. `docker compose build` makes it, so the

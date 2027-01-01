@@ -439,3 +439,21 @@ redis CVE-2026-95691 libcrypto3
 redis CVE-2026-95691 libssl3
 redis CVE-2026-95692 libcrypto3
 redis CVE-2026-95692 libssl3
+
+# Reviewed on 2027-01-01. Status of these 14: not applicable. They concern the Perl modules JSON::PP, libnet (Net::*)
+# and Time::Local, and none of these is among the files of the pinned Python image. Debian has no fix yet. Review them
+# again if the image ever contains one of these modules. Evidence: README.md, "Perl entries of 2027-01-01".
+backend CVE-2026-118860 perl-base
+backend CVE-2026-118861 perl-base
+backend CVE-2026-118862 perl-base
+backend CVE-2026-118863 perl-base
+backend CVE-2026-118864 perl-base
+backend CVE-2026-140091 perl-base
+backend CVE-2026-160808 perl-base
+backend CVE-2026-160809 perl-base
+backend CVE-2026-160810 perl-base
+backend CVE-2026-160812 perl-base
+backend CVE-2026-160813 perl-base
+backend CVE-2026-161207 perl-base
+backend CVE-2026-162488 perl-base
+backend CVE-2026-93469 perl-base

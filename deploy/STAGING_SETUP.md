@@ -152,17 +152,17 @@ The website connects to a backend only in local development, and only to a local
 
    ```text
    {
-   	admin off
+       admin off
    }
    http://localhost:8000 {
-   	# Only this computer can use it.
-   	bind 127.0.0.1
-   	reverse_proxy https://staging-api.<domain> {
-   		header_up Host staging-api.<domain>
-   		# Staging accepts only its own website. This answers for the local one instead.
-   		header_up Origin https://staging.<domain>
-   		header_down Access-Control-Allow-Origin http://localhost:3000
-   	}
+       # Only this computer can use it.
+       bind 127.0.0.1
+       reverse_proxy https://staging-api.<domain> {
+           header_up Host staging-api.<domain>
+           # Staging accepts only its own website. This answers for the local one instead.
+           header_up Origin https://staging.<domain>
+           header_down Access-Control-Allow-Origin http://localhost:3000
+       }
    }
    ```
 
