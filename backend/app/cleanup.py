@@ -12,7 +12,7 @@ from app.redis.client import create_redis_client
 from app.services.cleanup import Cleaner
 from app.services.heartbeat import record_cleanup
 from app.storage.factory import create_storage
-from app.worker.queue import JobQueue, create_broker
+from app.worker.queue import create_queue
 
 logger = logging.getLogger("app.cleanup")
 
@@ -25,9 +25,9 @@ def main() -> None:
     settings = get_settings()
     configure_logging(settings)
     database = Database(settings)
-    queue = JobQueue(create_broker(settings))
+    queue = create_queue(settings)
     cleaner = Cleaner(settings, database, create_storage(settings), queue)
-    redis = create_redis_client(settings)
+    redis = create_redis_client(settings) if settings.redis_url else None
 
     stopping = threading.Event()
     for name in ("SIGINT", "SIGTERM"):
@@ -38,7 +38,7 @@ def main() -> None:
             try:
                 failed = not cleaner.run().succeeded
                 if not failed:
-                    record_cleanup(redis)
+                    record_cleanup(database if redis is None else redis)
             except Exception as exc:
                 failed = True
                 logger.error("Cleanup failed", exc_info=exc)
@@ -46,7 +46,8 @@ def main() -> None:
                 break
             stopping.wait(interval)
     finally:
-        redis.close()
+        if redis is not None:
+            redis.close()
         queue.close()
         database.close()
     if failed:

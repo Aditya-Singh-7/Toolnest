@@ -1,11 +1,19 @@
 """Application settings, loaded from the environment and validated at startup."""
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -37,10 +45,15 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     database_url: SecretStr
-    redis_url: SecretStr
+    queue_provider: Literal["redis", "cloud_tasks"] = "redis"
+    # Not used with cloud_tasks: see SERVERLESS_ARCHITECTURE.md
+    redis_url: SecretStr | None = Field(default=None, validate_default=True)
     health_token: SecretStr
 
     cors_origins: Annotated[list[str], NoDecode] = []
+    # How many proxies add an address to X-Forwarded-For. 0: trust only what uvicorn was told to.
+    # 1: the last address is the visitor's, as on Cloud Run. Entries before it can be forged.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
 
     max_request_body_bytes: int = Field(default=1_048_576, ge=1)
     request_timeout_seconds: float = Field(default=15, gt=0, le=300)
@@ -55,6 +68,10 @@ class Settings(BaseSettings):
 
     # Uploads and downloads
     max_upload_bytes: int = Field(default=26_214_400, ge=1024, le=1_073_741_824)
+    # direct: through the API. presigned: straight to and from R2, with links the API signs
+    transfer_mode: Literal["direct", "presigned"] = "direct"
+    # How long a link works. Long enough for 25 MB at 1 Mbit/s
+    transfer_link_seconds: int = Field(default=300, ge=30, le=900)
     upload_timeout_seconds: float = Field(default=120, gt=0, le=3600)
     download_timeout_seconds: float = Field(default=300, gt=0, le=3600)
     max_concurrent_uploads: int = Field(default=20, ge=1, le=1000)
@@ -101,6 +118,16 @@ class Settings(BaseSettings):
     failed_jobs_alert: int = Field(default=10, ge=1)
 
     # Jobs and workers
+    # projects/PROJECT/locations/REGION/queues/QUEUE
+    tasks_queue: str | None = None
+    # The worker service's own address, without a path. Also the audience of its callers' tokens
+    worker_url: str | None = None
+    # The service accounts that Cloud Tasks and Cloud Scheduler call the worker as
+    tasks_service_account: str | None = None
+    scheduler_service_account: str | None = None
+    # What keeps an untrusted file away from everything else: see "Worker isolation" in the README.
+    # Cloud Run has no Landlock, so there each job runs in a Cloud Run sandbox
+    isolation: Literal["landlock", "cloud_run_sandbox"] = "landlock"
     max_active_jobs: int = Field(default=100, ge=1)
     max_active_jobs_per_file: int = Field(default=3, ge=1)
     job_timeout_seconds: int = Field(default=60, ge=1, le=3600)
@@ -130,7 +157,11 @@ class Settings(BaseSettings):
 
     @field_validator("redis_url")
     @classmethod
-    def _check_redis_url(cls, value: SecretStr) -> SecretStr:
+    def _check_redis_url(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
+        if value is None:
+            if info.data.get("queue_provider") == "redis":
+                raise ValueError("is required with QUEUE_PROVIDER=redis")
+            return None
         try:
             url = urlsplit(value.get_secret_value())
             valid = url.scheme in {"redis", "rediss"} and bool(url.hostname) and url.port != 0
@@ -217,6 +248,36 @@ class Settings(BaseSettings):
         ):
             # Otherwise a forgotten setting would put users' files on the server's own disk.
             raise ValueError("R2 is configured, but STORAGE_PROVIDER is not r2")
+        return self
+
+    @model_validator(mode="after")
+    def _check_queue(self) -> "Settings":
+        if self.queue_provider == "redis":
+            return self
+        required = ("tasks_queue", "worker_url", "tasks_service_account")
+        missing = [name.upper() for name in required if not getattr(self, name)]
+        if missing:
+            raise ValueError(f"QUEUE_PROVIDER=cloud_tasks also requires {', '.join(missing)}")
+        if not re.fullmatch(r"projects/[\w:.-]+/locations/[\w-]+/queues/[\w-]+", self.tasks_queue):
+            raise ValueError("TASKS_QUEUE must look like projects/P/locations/L/queues/Q")
+        url = urlsplit(self.worker_url)
+        if url.scheme != "https" or not url.hostname or url.path or url.query or "@" in url.netloc:
+            raise ValueError("WORKER_URL must be https:// and a host, without a path")
+        # A Cloud Run sandbox can read the files of its container, so there may be only one job.
+        if self.isolation == "cloud_run_sandbox" and self.worker_threads != 1:
+            raise ValueError("ISOLATION=cloud_run_sandbox requires WORKER_THREADS=1")
+        return self
+
+    @model_validator(mode="after")
+    def _check_transfer(self) -> "Settings":
+        if self.transfer_mode == "presigned":
+            if self.storage_provider != "r2":
+                raise ValueError("TRANSFER_MODE=presigned requires STORAGE_PROVIDER=r2")
+            # A link must stop working before cleanup may forget the file it writes.
+            if self.transfer_link_seconds + 180 > self.unused_upload_seconds:
+                raise ValueError(
+                    "TRANSFER_LINK_SECONDS must be 180 seconds below UNUSED_UPLOAD_SECONDS"
+                )
         return self
 
     @model_validator(mode="after")

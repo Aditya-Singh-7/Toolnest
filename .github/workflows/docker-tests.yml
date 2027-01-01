@@ -2,7 +2,7 @@ name: Docker tests
 
 on:
   push:
-    branches: [backend-phase-2]
+    branches: [backend-phase-2, serverless-backend]
   pull_request:
     branches: [main, backend-phase-2]
 
@@ -182,7 +182,14 @@ jobs:
 
       - name: Start everything
         run: |
-          docker compose up -d
+          # On failure, say why where it can be read without signing in. All secrets here are made up.
+          why() {
+            { tail -n 15 start.log; docker compose ps --all --format '{{.Service}} {{.State}} {{.Status}}'
+              docker compose logs --no-color --tail 8; } 2>&1 | cut -c1-300 | tail -n 60 |
+              python3 -c 'import sys; t = sys.stdin.read().replace("%", "%25"); print("::error title=Start-up::" + t.replace("\r", "").replace("\n", "%0A"))'
+          }
+          trap why ERR
+          docker compose up -d 2>&1 | tee start.log
           python3 smoke_test.py ready
           docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > root.crt
 

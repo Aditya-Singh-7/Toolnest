@@ -45,7 +45,10 @@ class ClaimedJob:
     input_key: str
     input_provider: str
     input_name: str
+    input_type: str
     uploaded_at: datetime
+    # How long the job had been ready before it was taken.
+    waited_ms: int = 0
 
 
 def _not_found(what: str) -> AppError:
@@ -80,6 +83,7 @@ def create_job(
             StoredFile.kind == "input",
             StoredFile.deletion_status == "active",
             StoredFile.expires_at > now,
+            StoredFile.pending_upload.is_(False),
         )
         .with_for_update()
     )
@@ -231,7 +235,9 @@ def claim_job(session: Session, job_id: UUID) -> ClaimedJob | None:
         input_key=job.input_file.storage_key,
         input_provider=job.input_file.storage_provider,
         input_name=job.input_file.original_filename,
+        input_type=job.input_file.detected_type,
         uploaded_at=job.input_file.created_at,
+        waited_ms=int((now - (job.ready_at or job.queued_at)).total_seconds() * 1000),
     )
 
 
@@ -269,6 +275,12 @@ def is_current(session: Session, claimed: ClaimedJob) -> bool:
         Job.id == claimed.id, Job.status == "processing", Job.retry_count == claimed.attempt
     )
     return session.scalar(found) is not None
+
+
+def processing_attempt(session: Session, job_id: UUID) -> int | None:
+    """The attempt that is being processed, if there is one."""
+    found = select(Job.retry_count).where(Job.id == job_id, Job.status == "processing")
+    return session.scalar(found)
 
 
 def set_progress(session: Session, claimed: ClaimedJob, progress: int) -> None:

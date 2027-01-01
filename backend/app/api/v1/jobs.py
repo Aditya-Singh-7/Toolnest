@@ -1,23 +1,31 @@
 """Processing jobs."""
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, BinaryIO, Literal
-from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.orm import Session
 
 from app.api.deps import AccessTokenDep, QueueDep, SessionDep, SettingsDep, StorageDep
 from app.core.errors import AppError
 from app.core.responses import ErrorResponse, SuccessResponse
-from app.db.models import Job
-from app.services import jobs
+from app.db.models import Job, StoredFile, utcnow
+from app.middleware.rate_limit import limit_store
+from app.services import files, jobs
 from app.services.failures import FAILURE_MESSAGES
-from app.storage.base import CHUNK_SIZE, ObjectMissingError
+from app.services.limits import give_back_place
+from app.storage.base import (
+    CHUNK_SIZE,
+    DirectStorage,
+    ObjectMissingError,
+    Storage,
+    content_disposition,
+)
 from app.tools.registry import TOOLS
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -75,37 +83,56 @@ def _describe(job: Job) -> SuccessResponse[JobStatus]:
     )
 
 
+def _finish_upload(
+    file_id: UUID, token: str, request: Request, session: Session, storage: DirectStorage
+) -> None:
+    arrived = False
+    try:
+        arrived = files.finish_upload(session, storage, file_id, token)
+    except AppError as exc:
+        # A damaged file has arrived too, so the visitor may send another one.
+        arrived = exc.status_code == 422
+        raise
+    finally:
+        if arrived:
+            give_back_place(limit_store(request.app.state), file_id.hex, request.state.visitor)
+
+
 @router.post(
     "",
     status_code=202,
     responses={
         200: {"model": SuccessResponse[JobStatus], "description": "The job already exists"},
-        **_errors(400, 401, 404, 413, 422, 429, 503),
+        **_errors(400, 401, 404, 409, 413, 422, 429, 503),
     },
 )
 def create_job(
-    request: JobRequest,
+    body: JobRequest,
+    request: Request,
     response: Response,
     token: AccessTokenDep,
     session: SessionDep,
     settings: SettingsDep,
     queue: QueueDep,
+    storage: StorageDep,
 ) -> SuccessResponse[JobStatus]:
     """Queue a job. Repeating a request returns the existing job with status 200."""
-    tool = TOOLS.get(request.tool)
+    tool = TOOLS.get(body.tool)
     if tool is None:
         raise AppError(422, "unsupported_tool", "This tool is not available")
     try:
-        parameters = tool.parameters.model_validate(request.parameters)
+        parameters = tool.parameters.model_validate(body.parameters)
     except ValidationError as exc:
         raise RequestValidationError(
             [error | {"loc": ("body", "parameters", *error["loc"])} for error in exc.errors()]
         ) from None
+    if settings.transfer_mode == "presigned":
+        _finish_upload(body.file_id, token, request, session, storage)
     job, created = jobs.create_job(
-        session, settings, file_id=request.file_id, token=token, tool=tool, parameters=parameters
+        session, settings, file_id=body.file_id, token=token, tool=tool, parameters=parameters
     )
     if created:
-        # If Redis is down the job stays queued, and cleanup sends it later.
+        # If the queue is down the job stays queued, and cleanup sends it later.
         queue.enqueue(job.id)
     else:
         response.status_code = 200
@@ -125,6 +152,48 @@ def _stream(content: BinaryIO) -> Iterator[bytes]:
         content.close()
 
 
+class DownloadLink(BaseModel):
+    url: str
+    expires_at: datetime
+
+
+def _output_of(job: Job, storage: Storage) -> StoredFile:
+    if job.status != "completed":
+        raise AppError(409, "job_not_completed", "This job has no result to download")
+    output = job.output_file
+    if output.deletion_status != "active" or output.storage_provider != storage.provider:
+        raise _gone()
+    return output
+
+
+def _gone() -> AppError:
+    return AppError(410, "output_unavailable", "The result is no longer available")
+
+
+@router.get("/{job_id}/download-link", responses=_errors(401, 404, 409, 410, 422, 429, 503))
+def get_download_link(
+    job_id: UUID,
+    token: AccessTokenDep,
+    session: SessionDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+) -> SuccessResponse[DownloadLink]:
+    """Get a link for reading the result straight from storage. Whoever has it can use it."""
+    if settings.transfer_mode != "presigned":
+        raise AppError(404, "not_available", "Results are at /download")
+    job = jobs.get_job(session, job_id, token)
+    output = _output_of(job, storage)
+    # Never past the expiry that the visitor was told.
+    left = int((job.expires_at - utcnow()).total_seconds())
+    seconds = max(1, min(settings.transfer_link_seconds, left))
+    link = storage.download_link(
+        output.storage_key, output.safe_filename, output.mime_type, seconds
+    )
+    return SuccessResponse(
+        data=DownloadLink(url=link.url, expires_at=utcnow() + timedelta(seconds=seconds))
+    )
+
+
 @router.get(
     "/{job_id}/download",
     response_class=StreamingResponse,
@@ -134,30 +203,28 @@ def _stream(content: BinaryIO) -> Iterator[bytes]:
     },
 )
 def download_output(
-    job_id: UUID, token: AccessTokenDep, session: SessionDep, storage: StorageDep
+    job_id: UUID,
+    token: AccessTokenDep,
+    session: SessionDep,
+    storage: StorageDep,
+    settings: SettingsDep,
 ) -> StreamingResponse:
-    job = jobs.get_job(session, job_id, token)
-    if job.status != "completed":
-        raise AppError(409, "job_not_completed", "This job has no result to download")
-    output = job.output_file
-    gone = AppError(410, "output_unavailable", "The result is no longer available")
-    if output.deletion_status != "active" or output.storage_provider != storage.provider:
-        raise gone
+    if settings.transfer_mode != "direct":
+        raise AppError(404, "not_available", "Results have a /download-link")
+    output = _output_of(jobs.get_job(session, job_id, token), storage)
     # Return the connection to the pool: a slow download must not hold it.
     session.close()
     try:
         content = storage.open(output.storage_key)
     except ObjectMissingError:
-        raise gone from None
-    fallback = output.safe_filename.encode("ascii", "replace").decode().replace("?", "_")
+        raise _gone() from None
     return StreamingResponse(
         _stream(content),
         media_type=output.mime_type,
         headers={
             "Content-Length": str(output.size_bytes),
             # Always saved, never displayed: the content came from a user.
-            "Content-Disposition": f'attachment; filename="{fallback}"; '
-            f"filename*=UTF-8''{quote(output.safe_filename, safe='')}",
+            "Content-Disposition": content_disposition(output.safe_filename),
         },
     )
 

@@ -14,6 +14,7 @@ from tests.conftest import HEALTH_TOKEN
 PUBLIC = {
     ("GET", "/api/v1/health"),
     ("POST", "/api/v1/files/upload"),
+    ("POST", "/api/v1/files/uploads"),
     # Not there in production.
     ("GET", "/docs"),
     ("GET", "/docs/oauth2-redirect"),
@@ -24,7 +25,13 @@ DIAGNOSTICS = {
     for name in ("database", "redis", "storage", "cleanup", "queue", "usage", "failures")
 }
 JOB = "/api/v1/jobs/{job_id}"
-OWNED = {("POST", "/api/v1/jobs"), ("GET", JOB), ("GET", f"{JOB}/download"), ("DELETE", JOB)}
+OWNED = {
+    ("POST", "/api/v1/jobs"),
+    ("GET", JOB),
+    ("GET", f"{JOB}/download"),
+    ("GET", f"{JOB}/download-link"),
+    ("DELETE", JOB),
+}
 
 
 def endpoints(app) -> set[tuple[str, str]]:
@@ -105,7 +112,12 @@ def test_files_and_jobs_belong_to_one_token(pipeline, jobs, method, path):
     assert all(set(answer.json()) == {"success", "error", "request_id"} for answer in answers)
     # Nothing was changed or removed by all that, and the owner still gets through.
     assert pipeline.status(job_id, owner)["status"] == "completed"
-    assert ask(pipeline, method, path, job_id, file_id, owner).status_code in (200, 202, 204)
+    answer = ask(pipeline, method, path, job_id, file_id, owner)
+    if path.endswith("/download-link"):
+        # Only with TRANSFER_MODE=presigned: see test_serverless.py.
+        assert answer.json()["error"]["code"] == "not_available"
+    else:
+        assert answer.status_code in (200, 202, 204)
 
 
 @pytest.mark.parametrize(("method", "path"), sorted(DIAGNOSTICS), ids=" ".join)

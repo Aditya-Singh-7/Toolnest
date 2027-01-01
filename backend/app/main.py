@@ -22,7 +22,7 @@ from app.middleware.safeguards import (
 )
 from app.redis.client import create_redis_client
 from app.storage.factory import create_storage
-from app.worker.queue import JobQueue, create_broker
+from app.worker.queue import create_queue
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         for name in ("database", "redis", "queue"):
             try:
-                getattr(app.state, name).close()
+                if (resource := getattr(app.state, name)) is not None:
+                    resource.close()
             except Exception as exc:
                 logger.error("Failed to close %s", name, exc_info=exc)
         logger.info("Application stopped")
@@ -66,8 +67,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.database = Database(settings)
-    app.state.redis = create_redis_client(settings)
-    app.state.queue = JobQueue(create_broker(settings))
+    app.state.redis = create_redis_client(settings) if settings.redis_url else None
+    app.state.queue = create_queue(settings)
     app.state.storage = create_storage(settings)
 
     # The last middleware added runs first. CORS sits outside the safeguards so that browsers

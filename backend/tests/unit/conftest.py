@@ -107,8 +107,10 @@ def make_pipeline(make_settings, tmp_path):
         client = fakeredis.FakeRedis(server=fakeredis.FakeServer())
         broker = RedisBroker(client=client, middleware=[], namespace="unit")
         with open_pipeline(settings, Database(settings, engine), JobQueue(broker)) as pipeline:
-            pipeline.app.state.redis.close()
-            pipeline.app.state.redis = client
+            # None with Cloud Tasks, where nothing may use Redis.
+            if pipeline.app.state.redis is not None:
+                pipeline.app.state.redis.close()
+                pipeline.app.state.redis = client
             yield pipeline
 
     return factory

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 
 # Arbitrary numbers that identify the locks.
-_LOCKS = {"jobs": 7_401_001, "storage": 7_401_002}
+_LOCKS = {"jobs": 7_401_001, "storage": 7_401_002, "uploads": 7_401_003}
 
 
 def take_turns(session: Session, name: str) -> None:

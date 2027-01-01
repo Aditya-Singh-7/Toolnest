@@ -11,6 +11,7 @@ from app.core.logging import configure_logging
 from app.db.session import Database
 from app.storage.factory import create_storage
 from app.tools import isolation
+from app.worker import sandbox
 from app.worker.queue import ACTOR_NAME, QUEUE_NAME, JobQueue, create_broker
 from app.worker.runner import JobRunner
 
@@ -32,6 +33,9 @@ def create_worker(
 
 
 def check_isolation(settings: Settings) -> None:
+    if settings.isolation == "cloud_run_sandbox":
+        sandbox.check_cloud_run_sandbox(settings)
+        return
     if isolation.is_supported():
         return
     problem = (
@@ -45,6 +49,8 @@ def check_isolation(settings: Settings) -> None:
 def main() -> None:
     settings = get_settings()
     configure_logging(settings)
+    if settings.queue_provider != "redis":
+        raise ConfigurationError("With Cloud Tasks the worker is app.worker.http")
     check_isolation(settings)
     database = Database(settings)
     queue = JobQueue(create_broker(settings))

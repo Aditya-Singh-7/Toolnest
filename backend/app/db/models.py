@@ -6,12 +6,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -49,6 +51,10 @@ class StoredFile(Base):
     storage_key: Mapped[str] = mapped_column(String(200), unique=True)
     # SHA-256 of the access token. The token itself is returned once and never stored.
     access_token_hash: Mapped[str | None] = mapped_column(String(64))
+    # The browser still has to send the content to storage, so nothing may use the file yet.
+    pending_upload: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Until then the browser's link can write the object, so its record must not go before.
+    upload_link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deletion_status: Mapped[str] = mapped_column(String(10), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -102,3 +108,24 @@ class Job(Base):
 
     input_file: Mapped[StoredFile] = relationship(foreign_keys=[input_file_id])
     output_file: Mapped[StoredFile | None] = relationship(foreign_keys=[output_file_id])
+
+
+class Counter(Base):
+    """Short-lived numbers shared by all API instances, where there is no Redis."""
+
+    __tablename__ = "counters"
+
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class UploadPlace(Base):
+    """One upload in progress, where there is no Redis."""
+
+    __tablename__ = "upload_places"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # A keyed hash of the visitor's address, never the address.
+    visitor: Mapped[str] = mapped_column(String(32), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

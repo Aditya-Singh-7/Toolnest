@@ -89,7 +89,7 @@ def _secret_values(settings: Settings) -> list[str]:
     for key in (settings.r2_access_key_id, settings.r2_secret_access_key):
         if key:
             values.append(key.get_secret_value())
-    for url in (settings.database_url, settings.redis_url):
+    for url in filter(None, (settings.database_url, settings.redis_url)):
         raw = url.get_secret_value()
         values.append(raw)
         if password := urlsplit(raw).password:
@@ -115,7 +115,7 @@ def configure_logging(settings: Settings) -> None:
         logger.handlers = []
         logger.propagate = True
     # At DEBUG these libraries log signed requests and message contents.
-    for name in ("boto3", "botocore", "s3transfer", "urllib3", "dramatiq"):
+    for name in ("boto3", "botocore", "s3transfer", "urllib3", "dramatiq", "jwt"):
         logging.getLogger(name).setLevel(max(logging.INFO, root.level))
     # Replaced by our access log, which leaves out query strings and client addresses.
     access = logging.getLogger("uvicorn.access")

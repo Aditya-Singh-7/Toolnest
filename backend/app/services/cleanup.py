@@ -5,16 +5,18 @@ import shutil
 import time
 from dataclasses import dataclass
 from datetime import timedelta
+from uuid import UUID
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
 
 from app.core.config import Settings
 from app.core.logging import describe_exception
 from app.db.models import Job, StoredFile, utcnow
 from app.db.session import Database
 from app.services import jobs
-from app.storage.base import Storage
-from app.worker.queue import JobQueue
+from app.services.limits import purge_counters
+from app.storage.base import SETTLE_SECONDS, Storage
+from app.worker.queue import Queue
 from app.worker.runner import WORK_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -47,7 +49,7 @@ class CleanupResult:
 
 class Cleaner:
     def __init__(
-        self, settings: Settings, database: Database, storage: Storage, queue: JobQueue
+        self, settings: Settings, database: Database, storage: Storage, queue: Queue
     ) -> None:
         self._settings = settings
         self._database = database
@@ -64,6 +66,7 @@ class Cleaner:
             self._delete_files,
             self._report_unreachable,
             self._purge_records,
+            self._purge_counters,
             self._remove_work_directories,
         ):
             try:
@@ -80,11 +83,20 @@ class Cleaner:
     def _recover_interrupted(self, result: CleanupResult) -> None:
         """Retry jobs whose worker died."""
         limit = self._settings.job_timeout_seconds + STORAGE_ALLOWANCE_SECONDS
+        result.jobs_recovered += self._recover(limit)
+
+    def recover(self, job_id: UUID, limit: int) -> bool:
+        """Retry this job if its worker must have died. Returns False if it may still run."""
+        return self._recover(limit, Job.id == job_id) == 1
+
+    def _recover(self, limit: int, *conditions: ColumnElement[bool]) -> int:
         with self._database.transaction() as session:
             interrupted = session.execute(
                 select(Job.id, Job.retry_count)
                 .where(
-                    Job.status == "processing", Job.started_at < utcnow() - timedelta(seconds=limit)
+                    Job.status == "processing",
+                    Job.started_at < utcnow() - timedelta(seconds=limit),
+                    *conditions,
                 )
                 .limit(BATCH)
             ).all()
@@ -97,9 +109,9 @@ class Cleaner:
                     "worker_lost",
                     max_retries=self._settings.job_max_retries,
                 )
-            result.jobs_recovered += 1
             if delay is not None:
                 self._queue.enqueue(job_id, delay)
+        return len(interrupted)
 
     def _expire_waiting(self, result: CleanupResult) -> None:
         now = utcnow()
@@ -135,6 +147,11 @@ class Cleaner:
             StoredFile.deletion_status == "active",
             StoredFile.expires_at <= utcnow(),
             StoredFile.storage_provider == self._storage.provider,
+            # While its link works, the browser could write the object again after it was deleted.
+            or_(
+                StoredFile.upload_link_expires_at.is_(None),
+                StoredFile.upload_link_expires_at <= utcnow() - timedelta(seconds=SETTLE_SECONDS),
+            ),
             ~in_use,
         )
         with self._database.transaction() as session:
@@ -231,6 +248,10 @@ class Cleaner:
                 )
                 .execution_options(synchronize_session=False)
             ).rowcount
+
+    def _purge_counters(self, _: CleanupResult) -> None:
+        with self._database.transaction() as session:
+            purge_counters(session)
 
     def _remove_work_directories(self, _: CleanupResult) -> None:
         """Remove scratch directories left by workers that were killed."""

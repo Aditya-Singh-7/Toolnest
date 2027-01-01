@@ -3,6 +3,7 @@
 import logging
 import shutil
 import tempfile
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -22,7 +23,7 @@ from app.services.quota import check_room, results_fit
 from app.storage.base import CHUNK_SIZE, SETTLE_SECONDS, ObjectMissingError, Storage, new_key
 from app.tools.base import ToolError
 from app.tools.registry import TOOLS
-from app.worker.queue import JobQueue
+from app.worker.queue import Queue
 from app.worker.sandbox import Cancelled, run_tool
 
 logger = logging.getLogger(__name__)
@@ -30,9 +31,20 @@ logger = logging.getLogger(__name__)
 WORK_PREFIX = "job-"
 
 
+class _Stopwatch:
+    def __init__(self, fields: dict[str, object]) -> None:
+        self._fields = fields
+        self._last = time.perf_counter()
+
+    def lap(self, name: str) -> None:
+        now = time.perf_counter()
+        self._fields[name] = self._fields.get(name, 0) + round((now - self._last) * 1000)
+        self._last = now
+
+
 class JobRunner:
     def __init__(
-        self, settings: Settings, database: Database, storage: Storage, queue: JobQueue
+        self, settings: Settings, database: Database, storage: Storage, queue: Queue
     ) -> None:
         self._settings = settings
         self._database = database
@@ -52,9 +64,9 @@ class JobRunner:
             "tool": claimed.tool,
             "attempt": claimed.attempt + 1,
         }
-        logger.info("Job started", extra={"fields": fields})
+        logger.info("Job started", extra={"fields": fields | {"waited_ms": claimed.waited_ms}})
         try:
-            completed = self._process(claimed)
+            completed = self._process(claimed, fields)
         except Cancelled:
             logger.info("Job stopped", extra={"fields": fields})
         except ToolError as exc:
@@ -99,7 +111,8 @@ class JobRunner:
             # Not known, so the work goes on. Storing the result checks again.
             return False
 
-    def _process(self, claimed: jobs.ClaimedJob) -> bool:
+    def _process(self, claimed: jobs.ClaimedJob, fields: dict[str, object]) -> bool:
+        """Adds the time of each step to fields, for the log."""
         tool = TOOLS.get(claimed.tool)
         if tool is None:
             raise ToolError("processing_failed")
@@ -110,6 +123,7 @@ class JobRunner:
         with tempfile.TemporaryDirectory(
             prefix=WORK_PREFIX, dir=self._settings.work_dir, ignore_cleanup_errors=True
         ) as name:
+            clock = _Stopwatch(fields)
             # The tool works on a copy, so the stored upload is never modified.
             source, target = Path(name, "input"), Path(name, "output")
             stream = self._storage.open(claimed.input_key)
@@ -118,7 +132,11 @@ class JobRunner:
                     shutil.copyfileobj(stream, copy, CHUNK_SIZE)
             finally:
                 stream.close()
+            fields["input_bytes"] = source.stat().st_size
+            self._check_input(source, claimed.input_type)
+            clock.lap("load_ms")
             self._progress(claimed, 30)
+            clock.lap("database_ms")
 
             run_tool(
                 self._settings,
@@ -129,8 +147,19 @@ class JobRunner:
                 cancelled=lambda: self._is_unwanted(claimed),
             )
             self._check_output(target, tool.output_type)
+            clock.lap("process_ms")
             self._progress(claimed, 80)
-            return self._store_output(claimed, target)
+            clock.lap("database_ms")
+            completed = self._store_output(claimed, target)
+            clock.lap("store_ms")
+            return completed
+
+    def _check_input(self, source: Path, input_type: str) -> None:
+        """Uploads that went straight to storage were not read by the API in full."""
+        signature = FILE_TYPES[input_type].signature
+        with source.open("rb") as content:
+            if content.read(len(signature)) != signature:
+                raise ToolError("invalid_file")
 
     def _check_output(self, target: Path, output_type: str) -> None:
         signature = FILE_TYPES[output_type].signature

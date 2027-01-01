@@ -1,4 +1,6 @@
-"""The child side of app.worker.sandbox: ``python -m app.tools`` with a request on stdin.
+"""The child side of app.worker.sandbox: ``python -m app.tools`` with a request.
+
+The request is on stdin, or in the file that is named as the only argument.
 
 Imports only the tools, never settings or the database.
 """
@@ -33,14 +35,23 @@ def _apply_limits(request: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    request = json.load(sys.stdin)
-    isolation.die_with_parent(request["parent"])
+    request = json.loads(Path(sys.argv[1]).read_bytes()) if sys.argv[1:] else json.load(sys.stdin)
+    in_sandbox = request["in_sandbox"]
+    if in_sandbox:
+        # The worker is outside and cannot be watched, so the time ends by itself.
+        import signal
+
+        signal.alarm(request["seconds"])
+    else:
+        isolation.die_with_parent(request["parent"])
     _apply_limits(request)
     tool = TOOLS[request["tool"]]
     source, target = Path(request["source"]), Path(request["target"])
     result = target.parent / RESULT_NAME
     # An error here ends the process before it has opened the file.
-    if isolation.is_supported():
+    if in_sandbox:
+        pass  # Already around this process. The worker checked it when it started.
+    elif isolation.is_supported():
         isolation.isolate([source], [target, result])
     elif request["require_isolation"]:
         raise isolation.IsolationError("this system cannot isolate the process")

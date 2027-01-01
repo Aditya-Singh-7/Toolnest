@@ -7,7 +7,14 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import Settings
-from app.storage.base import ObjectMissingError, StorageError, check_key, new_key
+from app.storage.base import (
+    Link,
+    ObjectMissingError,
+    StorageError,
+    check_key,
+    content_disposition,
+    new_key,
+)
 
 _MISSING = {"NoSuchKey", "NotFound", "404"}
 
@@ -72,6 +79,49 @@ class R2Storage:
         except ObjectMissingError:
             return False
         return True
+
+    def upload_link(self, key: str, content_type: str, size: int, seconds: int) -> Link:
+        # Signed with its length, so R2 refuses any other size, and with "only if there is none", so
+        # nobody can replace the file after it was checked.
+        url = self._client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": self._bucket,
+                "Key": check_key(key),
+                "ContentType": content_type,
+                "ContentLength": size,
+                "IfNoneMatch": "*",
+            },
+            ExpiresIn=seconds,
+        )
+        # Browsers set Content-Length themselves.
+        return Link(url, {"Content-Type": content_type, "If-None-Match": "*"})
+
+    def download_link(self, key: str, filename: str, content_type: str, seconds: int) -> Link:
+        url = self._client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self._bucket,
+                "Key": check_key(key),
+                # Always saved, never displayed: the content came from a user.
+                "ResponseContentDisposition": content_disposition(filename),
+                "ResponseContentType": content_type,
+                "ResponseCacheControl": "no-store",
+            },
+            ExpiresIn=seconds,
+        )
+        return Link(url, {})
+
+    def read_ending(self, key: str, length: int) -> tuple[int, bytes]:
+        answer = self._call("get_object", key, Range=f"bytes=-{length}")
+        try:
+            with answer["Body"] as body:
+                ending = body.read()
+        except (BotoCoreError, OSError) as exc:
+            raise StorageError(f"R2 get_object failed: {type(exc).__name__}") from exc
+        # "bytes 100-199/200". An object shorter than that may come without it.
+        total = str(answer.get("ContentRange", "")).rpartition("/")[2]
+        return int(total) if total.isdigit() else answer["ContentLength"], ending
 
     def check(self) -> None:
         # Asking for a missing object needs only the permissions the application has anyway, and

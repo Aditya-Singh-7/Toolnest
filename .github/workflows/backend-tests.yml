@@ -2,7 +2,7 @@ name: Backend tests
 
 on:
   push:
-    branches: [backend-phase-2]
+    branches: [backend-phase-2, serverless-backend]
   pull_request:
     branches: [main, backend-phase-2]
 

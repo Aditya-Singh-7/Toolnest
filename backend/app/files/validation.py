@@ -9,7 +9,7 @@ from typing import BinaryIO
 from app.core.errors import AppError
 
 MAX_SAFE_NAME = 150
-_ENDING_BYTES = 2048
+ENDING_BYTES = 2048
 _UNSAFE = re.compile(r'[<>:"/\\|?*]')
 _WINDOWS_RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)
 
@@ -63,10 +63,8 @@ def _unsupported(message: str) -> AppError:
     return AppError(415, "unsupported_file_type", message)
 
 
-def validate_upload(
-    filename: str | None, content_type: str | None, content: BinaryIO, max_bytes: int
-) -> tuple[FileType, int]:
-    """Check size, extension, declared type, signature and ending. Returns the type and size."""
+def identify(filename: str | None, content_type: str | None) -> FileType:
+    """The type that the client says the file has: its extension and declared type must agree."""
     extension = os.path.splitext(display_name(filename or ""))[1].lower().lstrip(".")
     file_type = FILE_TYPES.get(extension)
     if file_type is None:
@@ -77,18 +75,32 @@ def validate_upload(
     declared = (content_type or "application/octet-stream").split(";")[0].strip().lower()
     if declared not in file_type.accepted_mime_types:
         raise _unsupported("The declared content type does not match the file extension")
+    return file_type
 
-    size = content.seek(0, os.SEEK_END)
-    content.seek(0)
+
+def check_size(size: int, max_bytes: int) -> None:
     if size == 0:
         raise AppError(422, "empty_file", "The file is empty")
     if size > max_bytes:
         raise AppError(413, "content_too_large", "The file is too large")
 
+
+def check_ending(file_type: FileType, ending: bytes) -> None:
+    if file_type.ending not in ending:
+        raise AppError(422, "damaged_file", "The file is damaged or incomplete")
+
+
+def validate_upload(
+    filename: str | None, content_type: str | None, content: BinaryIO, max_bytes: int
+) -> tuple[FileType, int]:
+    """Check size, extension, declared type, signature and ending. Returns the type and size."""
+    file_type = identify(filename, content_type)
+    size = content.seek(0, os.SEEK_END)
+    content.seek(0)
+    check_size(size, max_bytes)
     if content.read(len(file_type.signature)) != file_type.signature:
         raise _unsupported("The file content does not match its extension")
-    content.seek(max(0, size - _ENDING_BYTES))
-    if file_type.ending not in content.read(_ENDING_BYTES):
-        raise AppError(422, "damaged_file", "The file is damaged or incomplete")
+    content.seek(max(0, size - ENDING_BYTES))
+    check_ending(file_type, content.read(ENDING_BYTES))
     content.seek(0)
     return file_type, size

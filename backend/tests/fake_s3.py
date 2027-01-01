@@ -4,9 +4,11 @@ The storage adapter and boto3 run unchanged against it, so requests are really s
 and interrupted. It imitates only what the adapter uses, and is no proof of how R2 behaves.
 """
 
+import re
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 BUCKET = "bucket"
 
@@ -41,6 +43,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Type", kind)
+        if status == 206:
+            self.send_header("Content-Range", self._range)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body[: len(body) // 2] if cut else body)
@@ -58,13 +62,21 @@ class _Handler(BaseHTTPRequestHandler):
         trouble = self.server.trouble.pop(0) if self.server.trouble else None
         if isinstance(trouble, tuple):
             return self._error(*trouble)
-        if not self.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256 Credential="):
+        query = parse_qs(urlsplit(self.path).query)
+        if "X-Amz-Signature" in query:
+            # The real service compares a signature. Here the signed headers must only be present.
+            signed = query["X-Amz-SignedHeaders"][0].split(";")
+            if any(name not in self.headers for name in signed):
+                return self._error(403, "SignatureDoesNotMatch")
+        elif not self.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256 Credential="):
             return self._error(403, "AccessDenied")
         _, bucket, key = self.path.split("?")[0].split("/", 2)
         if bucket != BUCKET:
             return self._error(404, "NoSuchBucket")
         objects = self.server.objects
         if self.command == "PUT":
+            if self.headers.get("If-None-Match") == "*" and key in objects:
+                return self._error(412, "PreconditionFailed")
             objects[key] = (body, self.headers["Content-Type"])
             if trouble == "lost":
                 self.close_connection = True
@@ -75,7 +87,12 @@ class _Handler(BaseHTTPRequestHandler):
             return self._answer(204)
         if key not in objects:
             return self._error(404, "NoSuchKey")
-        return self._answer(200, *objects[key], cut=trouble == "cut")
+        body, kind = objects[key]
+        if wanted := re.fullmatch(r"bytes=-(\d+)", self.headers.get("Range", "")):
+            part = body[-int(wanted[1]) :]
+            self._range = f"bytes {len(body) - len(part)}-{len(body) - 1}/{len(body)}"
+            return self._answer(206, part, kind)
+        return self._answer(200, body, kind, cut=trouble == "cut")
 
     do_GET = do_HEAD = do_PUT = do_DELETE = _handle
 

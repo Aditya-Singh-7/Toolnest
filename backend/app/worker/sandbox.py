@@ -3,6 +3,9 @@
 Documents are untrusted and parsed by native code, so the work happens in a process that can be
 killed and receives no credentials. On Linux it also has resource limits and is isolated from the
 network, other processes and all files but its own: see app.tools.isolation.
+
+Cloud Run lacks what that needs, so there the process runs in a Cloud Run sandbox: without network,
+environment or credentials, with a read-only file system and only its own folder to write to.
 """
 
 import json
@@ -10,13 +13,15 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from app.core.config import BACKEND_DIR, Settings
+from app.core.config import BACKEND_DIR, ConfigurationError, Settings
 from app.tools.base import RESULT_NAME, ToolError, ToolLimits
 
 # Everything the child needs from the parent's environment. Never add settings here.
@@ -25,6 +30,66 @@ COMMAND = [sys.executable, "-P", "-m", "app.tools"]
 _MAX_RESULT_BYTES = 1000
 # How often a running job asks whether its result is still wanted.
 CANCEL_CHECK_SECONDS = 1.0
+
+
+CLOUD_RUN_SANDBOX = "/usr/local/gcp/bin/sandbox"
+# Where the process finds its folder inside a Cloud Run sandbox.
+_MOUNT = Path("/mnt/job")
+REQUEST_NAME = "request.json"
+# Set when a Cloud Run sandbox was stopped by force. Whether everything in it ended is not known, so
+# this process must not take another visitor's file.
+must_replace_process = threading.Event()
+
+# Tries what a sandbox must prevent, and reports what was possible.
+_PROBE = """
+import os, pathlib, socket
+found = []
+for address in (("169.254.169.254", 80), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection(address, 2).close()
+        found.append("network")
+    except OSError:
+        pass
+for folder in ("/", "/var", "/opt/toolnest/backend"):
+    try:
+        pathlib.Path(folder, "probe").write_text("x")
+        found.append("write")
+    except OSError:
+        pass
+if os.environ.keys() & {"DATABASE_URL", "HEALTH_TOKEN", "R2_SECRET_ACCESS_KEY", "K_SERVICE"}:
+    found.append("environment")
+pathlib.Path("/mnt/job/probe").write_text(",".join(found) or "isolated")
+"""
+
+
+def _sandbox_command(directory: Path, *command: str) -> list[str]:
+    mount = f"type=bind,source={directory},destination={_MOUNT}"
+    variables = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(BACKEND_DIR)}
+    variables |= {name: str(_MOUNT) for name in ("TMPDIR", "HOME")}
+    options = [part for item in variables.items() for part in ("--env", "=".join(item))]
+    return [CLOUD_RUN_SANDBOX, "do", "--mount", mount, *options, "--", sys.executable, *command]
+
+
+def check_cloud_run_sandbox(settings: Settings) -> None:
+    """Refuse to start unless a sandbox works and keeps in what it must."""
+    settings.work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(dir=settings.work_dir) as name:
+        try:
+            subprocess.run(  # noqa: S603
+                _sandbox_command(Path(name), "-P", "-c", _PROBE),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=True,
+            )
+            report = Path(name, "probe").read_text()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ConfigurationError(
+                f"PDF processing cannot be isolated: no Cloud Run sandbox ({type(exc).__name__})"
+            ) from None
+    if report != "isolated":
+        raise ConfigurationError(f"PDF processing is not isolated: the sandbox allows {report}")
 
 
 class Cancelled(Exception):
@@ -54,17 +119,21 @@ def run_tool(
     # The process may only write to files that exist, so it cannot fill the disk with others.
     target.touch(mode=0o600)
     result.touch(mode=0o600)
+    in_sandbox = settings.isolation == "cloud_run_sandbox"
+    inside = _MOUNT if in_sandbox else directory
     request = {
         "tool": tool,
         "parameters": parameters,
-        "source": str(source),
-        "target": str(target),
+        "source": str(inside / source.name),
+        "target": str(inside / target.name),
         "limits": asdict(ToolLimits(max_pdf_pages=settings.max_pdf_pages)),
         "memory_bytes": settings.job_memory_limit_mb * 1024 * 1024,
         "cpu_seconds": settings.job_timeout_seconds + 5,
         "output_bytes": settings.max_output_bytes,
         "parent": os.getpid(),
         "require_isolation": settings.is_production,
+        "in_sandbox": in_sandbox,
+        "seconds": settings.job_timeout_seconds + 5,
     }
     environment = {name: os.environ[name] for name in _PASSED_VARIABLES if name in os.environ}
     environment |= {name: str(directory) for name in ("TMPDIR", "TEMP", "TMP", "HOME")}
@@ -76,9 +145,14 @@ def run_tool(
         else {"start_new_session": True}
     )
     message: bytes | None = json.dumps(request).encode()
+    command = COMMAND
+    if in_sandbox:
+        (directory / REQUEST_NAME).write_bytes(message)
+        message = b""
+        command = _sandbox_command(directory, *COMMAND[1:], str(_MOUNT / REQUEST_NAME))
     deadline = time.monotonic() + settings.job_timeout_seconds
     with subprocess.Popen(  # noqa: S603
-        COMMAND,
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -101,6 +175,8 @@ def run_tool(
         except BaseException:
             # Leaving the block then waits until the process has ended.
             process.kill()
+            if in_sandbox:
+                must_replace_process.set()
             raise
 
     if not is_plain_file(target) or not is_plain_file(result):

@@ -77,6 +77,8 @@ def database_health(database: DatabaseDep) -> SuccessResponse[DependencyStatus]:
 
 @router.get("/redis", **_diagnostic_options)
 def redis_health(redis: RedisDep) -> SuccessResponse[DependencyStatus]:
+    if redis is None:
+        raise AppError(404, "not_used", "This installation does not use Redis")
     return _measure(redis.ping)
 
 
@@ -87,9 +89,11 @@ def storage_health(storage: StorageDep) -> SuccessResponse[DependencyStatus]:
 
 
 @router.get("/cleanup", **_diagnostic_options)
-def cleanup_health(redis: RedisDep, settings: SettingsDep) -> SuccessResponse[CleanupStatus]:
+def cleanup_health(
+    redis: RedisDep, database: DatabaseDep, settings: SettingsDep
+) -> SuccessResponse[CleanupStatus]:
     """Fails if expired files are not being deleted. Meant for monitoring."""
-    age = seconds_since_cleanup(redis)
+    age = seconds_since_cleanup(database if redis is None else redis)
     if age is None or age > settings.cleanup_max_age_seconds:
         raise AppError(503, "cleanup_overdue", "Cleanup has not succeeded recently")
     return SuccessResponse(data=CleanupStatus(seconds_since_success=age))

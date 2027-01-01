@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import Database
 from app.storage.base import Storage
-from app.worker.queue import JobQueue
+from app.worker.queue import Queue
 
 ACCESS_TOKEN_HEADER = "X-Access-Token"  # noqa: S105  (a header name)
 
@@ -29,7 +29,7 @@ def get_database(request: Request) -> Database:
     return request.app.state.database
 
 
-def get_redis(request: Request) -> Redis:
+def get_redis(request: Request) -> Redis | None:
     return request.app.state.redis
 
 
@@ -56,7 +56,7 @@ def get_storage(request: Request) -> Storage:
     return request.app.state.storage
 
 
-def get_queue(request: Request) -> JobQueue:
+def get_queue(request: Request) -> Queue:
     return request.app.state.queue
 
 
@@ -73,8 +73,8 @@ def get_access_token(token: Annotated[str | None, Security(_access_token_header)
 
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DatabaseDep = Annotated[Database, Depends(get_database)]
-RedisDep = Annotated[Redis, Depends(get_redis)]
+RedisDep = Annotated[Redis | None, Depends(get_redis)]
 SessionDep = Annotated[Session, Depends(get_session)]
 StorageDep = Annotated[Storage, Depends(get_storage)]
-QueueDep = Annotated[JobQueue, Depends(get_queue)]
+QueueDep = Annotated[Queue, Depends(get_queue)]
 AccessTokenDep = Annotated[str, Depends(get_access_token)]

@@ -13,3 +13,7 @@ pikepdf==10.20.0
 # Already required by pikepdf. Pinned because compress-pdf decodes photos with it
 pillow==13.0.0
 boto3==1.45.9
+# For the serverless version: calls Cloud Tasks, and checks who calls the worker
+urllib3==2.8.1
+PyJWT==2.15.1
+cryptography==51.0.1

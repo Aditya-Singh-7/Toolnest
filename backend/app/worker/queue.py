@@ -1,6 +1,7 @@
-"""The Redis queue. Messages carry only a job ID; the database holds everything else."""
+"""The queue. Messages carry only a job ID; the database holds everything else."""
 
 import logging
+from typing import Protocol
 from uuid import UUID
 
 import redis.exceptions
@@ -16,6 +17,21 @@ logger = logging.getLogger(__name__)
 
 QUEUE_NAME = "jobs"
 ACTOR_NAME = "run_job"
+
+
+class Queue(Protocol):
+    def enqueue(self, job_id: UUID, delay_seconds: int = 0) -> bool:
+        """Send a job to the workers. Returns False if that failed; cleanup sends it again."""
+
+    def close(self) -> None: ...
+
+
+def create_queue(settings: Settings) -> Queue:
+    if settings.queue_provider == "cloud_tasks":
+        from app.worker.cloud_tasks import CloudTasksQueue
+
+        return CloudTasksQueue(settings)
+    return JobQueue(create_broker(settings))
 
 
 def create_broker(settings: Settings, namespace: str = "toolnest") -> Broker:
